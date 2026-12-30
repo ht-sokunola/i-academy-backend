@@ -34,6 +34,8 @@ model User {
   emailMessages          EmailMessage[]          @relation("EmailMessageSender")
   resources              Resource[]
   sessions               AuthSession[]
+  assessmentsCreated     Assessment[]
+  assessmentAssignments  AssessmentAssignment[]
 
   @@map("users")
 }
@@ -59,26 +61,27 @@ model Profile {
 }
 
 model Application {
-  id                String                @id @default(uuid()) @db.Uuid
-  applicantEmail    String                @map("applicant_email")
-  firstName         String                @map("first_name")
-  lastName          String                @map("last_name")
-  phone             String?
-  status            ApplicationStatus     @default(PENDING)
-  metadata          Json?
-  submittedAt       DateTime              @default(now()) @map("submitted_at")
-  reviewedAt        DateTime?             @map("reviewed_at")
-  reviewerId        String?               @map("reviewer_id") @db.Uuid
-  applicationFormId String?               @map("application_form_id") @db.Uuid
-  cohortId          String?               @map("cohort_id") @db.Uuid
-  trackId           String?               @map("track_id") @db.Uuid
-  responses         Json?
-  documents         ApplicationDocument[]
-  notes             ApplicationNote[]
-  applicationForm   ApplicationForm?      @relation(fields: [applicationFormId], references: [id])
-  cohort            Cohort?               @relation(fields: [cohortId], references: [id])
-  track             Track?                @relation(fields: [trackId], references: [id])
-  reviewer          User?                 @relation("ApplicationReviewer", fields: [reviewerId], references: [id])
+  id                    String                 @id @default(uuid()) @db.Uuid
+  applicantEmail        String                 @map("applicant_email")
+  firstName             String                 @map("first_name")
+  lastName              String                 @map("last_name")
+  phone                 String?
+  status                ApplicationStatus      @default(PENDING)
+  metadata              Json?
+  submittedAt           DateTime               @default(now()) @map("submitted_at")
+  reviewedAt            DateTime?              @map("reviewed_at")
+  reviewerId            String?                @map("reviewer_id") @db.Uuid
+  applicationFormId     String?                @map("application_form_id") @db.Uuid
+  cohortId              String?                @map("cohort_id") @db.Uuid
+  trackId               String?                @map("track_id") @db.Uuid
+  responses             Json?
+  documents             ApplicationDocument[]
+  notes                 ApplicationNote[]
+  applicationForm       ApplicationForm?       @relation(fields: [applicationFormId], references: [id])
+  cohort                Cohort?                @relation(fields: [cohortId], references: [id])
+  track                 Track?                 @relation(fields: [trackId], references: [id])
+  reviewer              User?                  @relation("ApplicationReviewer", fields: [reviewerId], references: [id])
+  assessmentAssignments AssessmentAssignment[]
 
   @@index([status])
   @@index([cohortId])
@@ -360,43 +363,47 @@ model ApplicationForm {
 }
 
 model Track {
-  id           String        @id @default(uuid()) @db.Uuid
-  name         String
-  description  String
-  syllabus     Json
-  status       TrackStatus   @default(DRAFT)
-  createdAt    DateTime      @default(now()) @map("created_at")
-  updatedAt    DateTime      @updatedAt @map("updated_at")
-  cohorts      CohortTrack[]
-  tutors       TrackTutor[]
-  students     Student[]
-  applications Application[]
-  resources    Resource[]
+  id                      String                   @id @default(uuid()) @db.Uuid
+  name                    String
+  description             String
+  syllabus                Json
+  status                  TrackStatus              @default(DRAFT)
+  createdAt               DateTime                 @default(now()) @map("created_at")
+  updatedAt               DateTime                 @updatedAt @map("updated_at")
+  cohorts                 CohortTrack[]
+  tutors                  TrackTutor[]
+  students                Student[]
+  applications            Application[]
+  resources               Resource[]
+  assessments             Assessment[]
+  assessmentDistributions AssessmentDistribution[]
 
   @@index([status])
   @@map("tracks")
 }
 
 model Cohort {
-  id                     String                  @id @default(uuid()) @db.Uuid
-  name                   String
-  instructorName         String?                 @map("instructor_name")
-  startDate              DateTime                @map("start_date")
-  endDate                DateTime                @map("end_date")
-  maxStudents            Int                     @map("max_students")
-  status                 CohortStatus            @default(DRAFT)
-  acceptingApplications  Boolean                 @default(false) @map("accepting_applications")
-  applicationStartAt     DateTime?               @map("application_start_at")
-  applicationEndAt       DateTime?               @map("application_end_at")
-  applicationFormId      String?                 @map("application_form_id") @db.Uuid
-  createdAt              DateTime                @default(now()) @map("created_at")
-  updatedAt              DateTime                @updatedAt @map("updated_at")
-  description            String
-  applications           Application[]
-  students               Student[]
-  tracks                 CohortTrack[]
-  applicationForm        ApplicationForm?        @relation(fields: [applicationFormId], references: [id])
-  applicationNonceTokens ApplicationNonceToken[]
+  id                      String                   @id @default(uuid()) @db.Uuid
+  name                    String
+  instructorName          String?                  @map("instructor_name")
+  startDate               DateTime                 @map("start_date")
+  endDate                 DateTime                 @map("end_date")
+  maxStudents             Int                      @map("max_students")
+  status                  CohortStatus             @default(DRAFT)
+  acceptingApplications   Boolean                  @default(false) @map("accepting_applications")
+  applicationStartAt      DateTime?                @map("application_start_at")
+  applicationEndAt        DateTime?                @map("application_end_at")
+  applicationFormId       String?                  @map("application_form_id") @db.Uuid
+  createdAt               DateTime                 @default(now()) @map("created_at")
+  updatedAt               DateTime                 @updatedAt @map("updated_at")
+  description             String
+  applications            Application[]
+  students                Student[]
+  tracks                  CohortTrack[]
+  applicationForm         ApplicationForm?         @relation(fields: [applicationFormId], references: [id])
+  applicationNonceTokens  ApplicationNonceToken[]
+  assessments             Assessment[]
+  assessmentDistributions AssessmentDistribution[]
 
   @@index([status])
   @@index([applicationFormId])
@@ -698,4 +705,258 @@ model EmailOutbox {
   @@index([status, queuedAt])
   @@index([userId, queuedAt])
   @@map("email_outbox")
+}
+
+enum AssessmentStatus {
+  GENERATING
+  READY
+  FAILED
+}
+
+enum AssessmentTargetType {
+  GROUP
+  INDIVIDUAL
+}
+
+enum AssessmentDistributionStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+enum AssessmentAssignmentStatus {
+  ASSIGNED
+  STARTED
+  IN_PROGRESS
+  COMPLETED
+  EXPIRED
+}
+
+enum AssessmentSessionStatus {
+  STARTED
+  IN_PROGRESS
+  SUBMITTED
+  SCORING
+  COMPLETED
+  EXPIRED
+}
+
+enum AssessmentTaskKind {
+  GENERATE
+  PUBLISH
+  SCORE
+}
+
+enum AssessmentTaskStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+/// A set of generated questions. Replaces the outside assessment service: everything about
+/// assessments now lives in this database.
+model Assessment {
+  id                String           @id @db.Uuid
+  courseType        String           @map("course_type") @db.VarChar(120)
+  difficulty        String           @db.VarChar(40)
+  questionType      String           @map("question_type") @db.VarChar(40)
+  candidateLevel    String?          @map("candidate_level") @db.VarChar(120)
+  focusAreas        String[]         @map("focus_areas")
+  /// "application" (entry test for applicants) or "track" (test for enrolled students).
+  variant           String           @db.VarChar(40)
+  numQuestions      Int              @map("num_questions")
+  /// Minutes a taker gets when the distribution sets no limit of its own.
+  estimatedDuration Int              @map("estimated_duration")
+  status            AssessmentStatus @default(GENERATING)
+  failureReason     String?          @map("failure_reason") @db.VarChar(500)
+  cohortId          String?          @map("cohort_id") @db.Uuid
+  trackId           String?          @map("track_id") @db.Uuid
+  createdById       String?          @map("created_by_id") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at")
+  generatedAt       DateTime?        @map("generated_at")
+
+  cohort        Cohort?                  @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  track         Track?                   @relation(fields: [trackId], references: [id], onDelete: SetNull)
+  createdBy     User?                    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  questions     AssessmentQuestion[]
+  distributions AssessmentDistribution[]
+  sessions      AssessmentSession[]
+  scores        AssessmentScore[]
+
+  @@index([status, createdAt])
+  @@index([cohortId])
+  @@index([trackId])
+  @@map("assessments")
+}
+
+model AssessmentQuestion {
+  id            String @id @db.Uuid
+  assessmentId  String @map("assessment_id") @db.Uuid
+  /// The key the frontend uses in answer maps: "q1", "q2", …
+  key           String @db.VarChar(20)
+  position      Int
+  type          String @db.VarChar(40)
+  question      String
+  options       Json
+  /// The text of the right option, exactly as it appears in `options`.
+  correctAnswer String @map("correct_answer")
+  explanation   String
+  difficulty    String @db.VarChar(40)
+  topic         String @db.VarChar(200)
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@unique([assessmentId, key])
+  @@map("assessment_questions")
+}
+
+/// An assessment handed to a cohort (GROUP) or to named people (INDIVIDUAL) for a time window.
+model AssessmentDistribution {
+  id               String                       @id @db.Uuid
+  assessmentId     String                       @map("assessment_id") @db.Uuid
+  title            String                       @db.VarChar(255)
+  description      String                       @default("")
+  targetType       AssessmentTargetType         @default(GROUP) @map("target_type")
+  cohortId         String?                      @map("cohort_id") @db.Uuid
+  trackId          String?                      @map("track_id") @db.Uuid
+  status           AssessmentDistributionStatus @default(DRAFT)
+  availableFrom    DateTime?                    @map("available_from")
+  availableUntil   DateTime?                    @map("available_until")
+  maxAttempts      Int                          @default(1) @map("max_attempts")
+  timeLimitMinutes Int?                         @map("time_limit_minutes")
+  passingScore     Int                          @default(70) @map("passing_score")
+  isProctored      Boolean                      @default(false) @map("is_proctored")
+  shuffleQuestions Boolean                      @default(false) @map("shuffle_questions")
+  shuffleOptions   Boolean                      @default(false) @map("shuffle_options")
+  createdById      String?                      @map("created_by_id") @db.Uuid
+  createdAt        DateTime                     @default(now()) @map("created_at")
+  updatedAt        DateTime                     @updatedAt @map("updated_at")
+  publishedAt      DateTime?                    @map("published_at")
+  closedAt         DateTime?                    @map("closed_at")
+
+  assessment  Assessment             @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  cohort      Cohort?                @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  track       Track?                 @relation(fields: [trackId], references: [id], onDelete: SetNull)
+  assignments AssessmentAssignment[]
+  sessions    AssessmentSession[]
+
+  @@index([assessmentId])
+  @@index([cohortId, status])
+  @@map("assessment_distributions")
+}
+
+/// One person's place in a distribution. Students are assigned when it is published; applicants
+/// when they start, because applications keep arriving after publication.
+model AssessmentAssignment {
+  id             String                     @id @db.Uuid
+  distributionId String                     @map("distribution_id") @db.Uuid
+  assessmentId   String                     @map("assessment_id") @db.Uuid
+  userId         String?                    @map("user_id") @db.Uuid
+  applicationId  String?                    @map("application_id") @db.Uuid
+  email          String                     @db.VarChar(254)
+  name           String                     @db.VarChar(255)
+  status         AssessmentAssignmentStatus @default(ASSIGNED)
+  attemptsUsed   Int                        @default(0) @map("attempts_used")
+  bestScore      Float?                     @map("best_score")
+  latestScore    Float?                     @map("latest_score")
+  passed         Boolean?
+  assignedAt     DateTime                   @default(now()) @map("assigned_at")
+  startedAt      DateTime?                  @map("started_at")
+  completedAt    DateTime?                  @map("completed_at")
+
+  distribution AssessmentDistribution @relation(fields: [distributionId], references: [id], onDelete: Cascade)
+  user         User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  application  Application?           @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  sessions     AssessmentSession[]
+
+  @@unique([distributionId, email])
+  @@index([userId])
+  @@index([applicationId])
+  @@map("assessment_assignments")
+}
+
+/// One attempt. The id is unguessable and is what an applicant without an account holds to
+/// save answers and submit.
+model AssessmentSession {
+  id               String                  @id @db.Uuid
+  assignmentId     String                  @map("assignment_id") @db.Uuid
+  assessmentId     String                  @map("assessment_id") @db.Uuid
+  distributionId   String                  @map("distribution_id") @db.Uuid
+  userId           String?                 @map("user_id") @db.Uuid
+  status           AssessmentSessionStatus @default(STARTED)
+  questionOrder    String[]                @map("question_order")
+  answers          Json                    @default("{}")
+  timeLimitMinutes Int                     @map("time_limit_minutes")
+  startedAt        DateTime                @map("started_at")
+  expiresAt        DateTime                @map("expires_at")
+  savedAt          DateTime?               @map("saved_at")
+  completedAt      DateTime?               @map("completed_at")
+
+  assignment   AssessmentAssignment        @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  assessment   Assessment                  @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  distribution AssessmentDistribution      @relation(fields: [distributionId], references: [id], onDelete: Cascade)
+  score        AssessmentScore?
+  events       AssessmentProctoringEvent[]
+
+  @@index([assignmentId])
+  @@index([status, expiresAt])
+  @@map("assessment_sessions")
+}
+
+model AssessmentScore {
+  id               Int      @id @default(autoincrement())
+  assessmentId     String   @map("assessment_id") @db.Uuid
+  sessionId        String?  @unique @map("session_id") @db.Uuid
+  assignmentId     String?  @map("assignment_id") @db.Uuid
+  email            String?  @db.VarChar(254)
+  totalQuestions   Int      @map("total_questions")
+  correctAnswers   Int      @map("correct_answers")
+  incorrectAnswers Int      @map("incorrect_answers")
+  scorePercentage  Float    @map("score_percentage")
+  passed           Boolean
+  passingScore     Int      @map("passing_score")
+  /// Per question: what was answered and whether it was right.
+  detailedResults  Json     @map("detailed_results")
+  scoredAt         DateTime @map("scored_at")
+
+  assessment Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  session    AssessmentSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([assessmentId, scoredAt])
+  @@index([assignmentId])
+  @@map("assessment_scores")
+}
+
+model AssessmentProctoringEvent {
+  id          String   @id @db.Uuid
+  sessionId   String   @map("session_id") @db.Uuid
+  eventType   String   @map("event_type") @db.VarChar(60)
+  eventData   Json?    @map("event_data")
+  isViolation Boolean  @map("is_violation")
+  createdAt   DateTime @map("created_at")
+
+  session AssessmentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@map("assessment_proctoring_events")
+}
+
+/// Work the frontend polls by id: question generation (slow, done by the worker) and, to keep
+/// the old contract, publishing and scoring (done at once, recorded as finished).
+model AssessmentTask {
+  id             String               @id @db.Uuid
+  kind           AssessmentTaskKind
+  status         AssessmentTaskStatus @default(PENDING)
+  assessmentId   String?              @map("assessment_id") @db.Uuid
+  distributionId String?              @map("distribution_id") @db.Uuid
+  sessionId      String?              @map("session_id") @db.Uuid
+  result         Json?
+  error          String?              @db.VarChar(500)
+  createdAt      DateTime             @default(now()) @map("created_at")
+  startedAt      DateTime?            @map("started_at")
+  finishedAt     DateTime?            @map("finished_at")
+
+  @@index([assessmentId])
+  @@map("assessment_tasks")
 }

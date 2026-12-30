@@ -1,0 +1,30 @@
+import { BullModule } from '@nestjs/bullmq';
+import { Module } from '@nestjs/common';
+import { ASSESSMENTS_QUEUE } from '../../core/queue/queue.constants';
+import { AssessmentGenerationService } from './assessment-generation.service';
+import { AssessmentsController } from './assessments.controller';
+import { AssessmentsService } from './assessments.service';
+import { DistributionsController } from './distributions.controller';
+import { DistributionsService } from './distributions.service';
+import { questionGeneratorProvider } from './question-generator.provider';
+import { SessionsController } from './sessions.controller';
+import { SessionsService } from './sessions.service';
+
+/**
+ * Assessments, end to end: generation, distribution to cohorts, timed attempts, marking and
+ * proctoring. The controller order matters: the two with fixed paths come before the one
+ * whose `:id` would otherwise match them.
+ */
+@Module({
+  imports: [BullModule.registerQueue({ name: ASSESSMENTS_QUEUE })],
+  controllers: [DistributionsController, SessionsController, AssessmentsController],
+  providers: [
+    AssessmentsService,
+    AssessmentGenerationService,
+    DistributionsService,
+    SessionsService,
+    questionGeneratorProvider,
+  ],
+  exports: [AssessmentsService, AssessmentGenerationService, DistributionsService, SessionsService],
+})
+export class AssessmentsModule {}

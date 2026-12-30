@@ -91,3 +91,66 @@ not reachable. The fix is BullMQ 6; the advisory is ignored in `pnpm audit` and 
 scan fails again then and forces a fresh look.
 
 *Revisit:* when moving to BullMQ 6, or before adding any schedule a user can type.
+
+## 11. Short hold on a dependency advisory: minimatch (GHSA-p9q2-3w37-w9wr)
+
+`minimatch` 11.0.10 has a moderate advisory (a crafted glob pattern stalls the event loop while
+it compiles). It reaches this repository only through build and lint tooling (`glob`, pulled in
+by `@nestjs/cli` and similar); `pnpm why minimatch --prod` is empty, so it is not in the runtime
+image and never sees a pattern from a user. The fix is 11.0.25, published on 2026-12-25, which
+the 7-day release cooldown in `.npmrc` blocks until 2027-01-01. Rather than punch a hole in the
+cooldown for a flaw that is not reachable, the advisory is ignored in `osv-scanner.toml` until
+2027-01-02, when the scan fails again.
+
+*Revisit:* on or after 2027-01-02: raise the `minimatch` override in `package.json` to
+`^11.0.25`, run `pnpm install`, and delete the `osv-scanner.toml` entry.
+
+## 12. Semgrep skips the two super-admin seed migrations
+
+`20251110071000_seed_super_admin` shipped a hardcoded bcrypt hash, and
+`20260710120000_lock_seeded_super_admin` has to repeat that hash to find and lock any account
+still carrying it. Semgrep's secrets rule flags both. The hash is already neutralised by the
+second migration, and applied migrations are not edited (same database, same migrations:
+decision 1), so the CI Semgrep step excludes exactly those two files. Every other migration is
+still scanned.
+
+*Revisit:* never widen the exclusion to the whole `prisma/migrations` folder; a new hash in a
+new migration should fail the scan.
+
+## 13. Assessments are built in, not bought in
+
+The old portal relayed assessment calls to an outside service (`ASSESSMENT_URL`) that generated
+questions, held attempts and marked them. That service is not part of the new design: the
+`assessments` module does all of it against this database, so there is one place to secure,
+back up and reason about.
+
+- **Same contract.** Paths, snake_case fields and the list shape are the ones the screens'
+  hooks and types already use, wrapped in the usual envelope. The differences are listed in
+  `endpoint-inventory.md`.
+- **Questions are written by Claude, in the worker.** `POST /assessments/generate` records the
+  request and returns a task id; the worker calls the Anthropic API (`ASSESSMENT_AI_MODEL`,
+  default `claude-opus-5-6`) with a JSON schema for the output, checks every question can be
+  marked, and stores them. A failure that may pass is retried three times; a lasting one is
+  recorded on the task. `ASSESSMENT_GENERATOR=fake` swaps in canned questions for tests and for
+  local runs without a key, and is refused in production.
+- **The answer key never leaves the server for a taker.** The old service returned right
+  answers to anyone who asked for an assessment, and the page stripped them in the browser. Here
+  only staff receive answers and explanations; a taker gets the questions from their session.
+- **Applicants have no account, so they prove themselves once.** Starting needs the application
+  id and the email it was made with (the same check the old API used for applicant actions).
+  After that the session id, which is random, is the proof. This is what lets attempts be
+  limited and results be tied to an application.
+- **Marking is immediate and exact.** Answers are compared with the stored key in the same
+  transaction that closes the attempt, moves the assignment on and, for an applicant, moves the
+  application to `ASSESSMENT_SUBMITTED`. Publishing and marking still hand back a `task_id`,
+  already finished, because the screens expect one.
+- **Time.** An attempt ends at its time limit or at the end of the distribution's window,
+  whichever is first. A submission up to 60 seconds late is taken; later than that the attempt
+  is `EXPIRED`, unmarked, and still counts as an attempt.
+- **Proctoring.** The server decides what is a violation (leaving the tab or window, copying,
+  pasting, screenshots, leaving full screen). The integrity score is 100 less ten per violation.
+
+*Revisit:* if generation volume grows, move the model call to the Message Batches API (half the
+price, no need for an answer within a minute). Opus 5.6 requires 30-day data retention on the
+Anthropic account; an account on zero data retention must set `ASSESSMENT_AI_MODEL` to a model
+it is allowed to use.

@@ -13,10 +13,11 @@ NestJS 11 · Node 22 · PostgreSQL 16 (Prisma 7) · Redis 7 (BullMQ) · S3
 nvm use                        # Node 22
 pnpm install
 cp .env.example .env           # then: pnpm keys:generate >> .env, and set STORAGE_DRIVER=memory
+                               # and ASSESSMENT_GENERATOR=fake unless you have set ANTHROPIC_API_KEY
 docker compose up -d postgres redis mailpit
 pnpm prisma migrate deploy
 pnpm start:dev                 # API on http://localhost:3009
-pnpm start:worker:dev          # email worker (second terminal)
+pnpm start:worker:dev          # worker: emails, assessment generation (second terminal)
 ```
 
 - API docs: http://localhost:3009/api/docs (when `SWAGGER_ENABLED=true`)

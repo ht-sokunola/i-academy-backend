@@ -69,12 +69,17 @@ jobs:
     container: semgrep/semgrep:1.140.0
     steps:
       - uses: actions/checkout@v4
+      # The two excluded migrations hold the seeded super-admin bcrypt hash: one shipped it,
+      # the other must repeat it to lock it. Applied migrations are not edited, so they are
+      # skipped by exact path. See docs/architecture/decisions.md, decision 12.
       - name: Semgrep (fails on ERROR-severity findings)
         run: >
           semgrep scan --metrics=off --error --severity ERROR
           --config p/typescript --config p/nodejs --config p/owasp-top-ten
           --config p/secrets --config p/jwt
           --exclude node_modules --exclude dist --exclude src/generated
+          --exclude prisma/migrations/20251110071000_seed_super_admin/migration.sql
+          --exclude prisma/migrations/20260710120000_lock_seeded_super_admin/migration.sql
 
   image:
     needs: [verify, sast]

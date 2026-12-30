@@ -77,6 +77,23 @@ export const storageConfig = registerAs('storage', () => ({
   endpoint: process.env.S3_ENDPOINT ?? '',
 }));
 
+export const assessmentConfig = registerAs('assessment', () => ({
+  generator: process.env.ASSESSMENT_GENERATOR as 'claude' | 'fake',
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? '',
+  model: process.env.ASSESSMENT_AI_MODEL as string,
+  autogen: {
+    enabled: process.env.ASSESSMENT_AUTOGEN_ENABLED === 'true',
+    difficulty: process.env.ASSESSMENT_AUTOGEN_DIFFICULTY as string,
+    candidateLevel: process.env.ASSESSMENT_AUTOGEN_CANDIDATE_LEVEL as string,
+    questionType: process.env.ASSESSMENT_AUTOGEN_QUESTION_TYPE as string,
+    numQuestions: Number(process.env.ASSESSMENT_AUTOGEN_NUM_QUESTIONS),
+    timeLimitMinutes: Number(process.env.ASSESSMENT_AUTOGEN_TIME_LIMIT_MINUTES),
+    passingScore: Number(process.env.ASSESSMENT_AUTOGEN_PASSING_SCORE),
+    maxAttempts: Number(process.env.ASSESSMENT_AUTOGEN_MAX_ATTEMPTS),
+    proctored: process.env.ASSESSMENT_AUTOGEN_PROCTORED === 'true',
+  },
+}));
+
 export const allConfigs = [
   appConfig,
   dbConfig,
@@ -85,6 +102,7 @@ export const allConfigs = [
   securityConfig,
   emailConfig,
   storageConfig,
+  assessmentConfig,
 ];
 
 export type AppConfig = ReturnType<typeof appConfig>;
@@ -94,3 +112,4 @@ export type AuthConfig = ReturnType<typeof authConfig>;
 export type SecurityConfig = ReturnType<typeof securityConfig>;
 export type EmailConfig = ReturnType<typeof emailConfig>;
 export type StorageConfig = ReturnType<typeof storageConfig>;
+export type AssessmentConfig = ReturnType<typeof assessmentConfig>;

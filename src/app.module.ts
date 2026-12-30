@@ -11,6 +11,7 @@ import { CoreModule } from './core/core.module';
 import { HealthModule } from './core/health/health.module';
 import { AppThrottlerGuard } from './core/throttling/app-throttler.guard';
 import { ThrottlingModule } from './core/throttling/throttling.module';
+import { AssessmentsModule } from './modules/assessments/assessments.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard';
@@ -33,6 +34,7 @@ import { UsersModule } from './modules/users/users.module';
     UsersModule,
     RolePermissionsModule,
     TracksModule,
+    AssessmentsModule,
   ],
   providers: [
     { provide: APP_GUARD, useExisting: JwtAuthGuard },

@@ -105,4 +105,34 @@ export const envValidationSchema = Joi.object({
     .uri({ scheme: ['https', 'http'] })
     .allow('')
     .default(''),
+
+  // Assessment questions are written by Claude in the worker. `fake` returns canned questions
+  // without calling anything: tests and local runs without a key only.
+  ASSESSMENT_GENERATOR: Joi.string()
+    .valid('claude', 'fake')
+    .default('claude')
+    .when('NODE_ENV', { is: 'production', then: Joi.valid('claude') }),
+  ANTHROPIC_API_KEY: Joi.string().when('ASSESSMENT_GENERATOR', {
+    is: 'claude',
+    then: Joi.required(),
+    otherwise: Joi.optional().allow(''),
+  }),
+  ASSESSMENT_AI_MODEL: Joi.string().default('claude-opus-5-6'),
+
+  // The entry test made automatically for each track of a cohort that becomes active.
+  ASSESSMENT_AUTOGEN_ENABLED: Joi.boolean().default(true),
+  ASSESSMENT_AUTOGEN_DIFFICULTY: Joi.string()
+    .valid('beginner', 'intermediate', 'advanced')
+    .default('intermediate'),
+  ASSESSMENT_AUTOGEN_CANDIDATE_LEVEL: Joi.string()
+    .valid('beginner', 'intermediate', 'advanced')
+    .default('beginner'),
+  ASSESSMENT_AUTOGEN_QUESTION_TYPE: Joi.string()
+    .valid('multiple_choice', 'true_false', 'mixed')
+    .default('multiple_choice'),
+  ASSESSMENT_AUTOGEN_NUM_QUESTIONS: Joi.number().integer().min(1).max(100).default(20),
+  ASSESSMENT_AUTOGEN_TIME_LIMIT_MINUTES: Joi.number().integer().min(1).max(600).default(30),
+  ASSESSMENT_AUTOGEN_PASSING_SCORE: Joi.number().integer().min(0).max(100).default(50),
+  ASSESSMENT_AUTOGEN_MAX_ATTEMPTS: Joi.number().integer().min(1).max(10).default(1),
+  ASSESSMENT_AUTOGEN_PROCTORED: Joi.boolean().default(true),
 });
