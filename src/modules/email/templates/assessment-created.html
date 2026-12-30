@@ -1,0 +1,217 @@
+<!doctype html>
+<html xmlns:th="http://www.thymeleaf.org">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Mulish:ital,wght@0,200..1000;1,200..1000&display=swap"
+    rel="stylesheet" />
+  <title>Your Assessment is Ready - Heirs Tech Academy</title>
+  <style>
+    body,
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Mulish", Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      background-color: #f5f5f5;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .email-container {
+      max-width: 896px;
+      width: 100%;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 24px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+    }
+
+    .button {
+      display: inline-block;
+      background: #fe0000;
+      color: #ffffff;
+      text-decoration: none;
+      padding: 14px 32px;
+      border-radius: 50px;
+      font-weight: 600;
+      font-size: 14px;
+      margin: 16px 0 24px 0;
+      transition: background-color 0.3s ease;
+      box-shadow: 0 4px 12px rgba(254, 0, 0, 0.2);
+    }
+
+    ul {
+      margin: 16px 0;
+      padding-left: 20px;
+    }
+
+    li {
+      margin-bottom: 8px;
+      color: #4a4a4a;
+    }
+
+    @media screen and (max-width: 480px) {
+      .email-container {
+        width: 95% !important;
+      }
+
+      .button {
+        display: block !important;
+        text-align: center !important;
+      }
+    }
+  </style>
+</head>
+
+<body style="margin: 0; padding: 0; background-color: #f5f5f5">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#f5f5f5">
+    <tr>
+      <td align="center" style="padding: 20px">
+        <table class="email-container" border="0" cellspacing="0" cellpadding="0" bgcolor="#ffffff"
+          style="max-width: 896px; border-radius: 24px; overflow: hidden">
+          <!-- Header -->
+          <tr>
+            <td align="center" style="
+                  background: linear-gradient(135deg, #fe0000 0%, #d40000 100%);
+                  padding: 32px 24px;
+                ">
+              <table border="0" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="vertical-align: middle">
+                    <img src="https://iacademy-public-assets.s3.eu-west-1.amazonaws.com/ht-logo-white.png"
+                      alt="Heirs Tech Academy Logo" width="288" height="40" style="
+                          display: block;
+                          border: 0;
+                          object-fit: cover;
+                          object-position: center;
+                        " />
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <!-- Content -->
+          <tr>
+            <td style="
+                  padding: 40px 32px;
+                  font-family: &quot;Mulish&quot;, Helvetica, Arial, sans-serif;
+                ">
+              <h2 style="
+                    font-size: 24px;
+                    font-weight: 700;
+                    color: #1a1a1a;
+                    margin-bottom: 24px;
+                    margin-top: 0;
+                  ">
+                Assessment Ready
+              </h2>
+              <div style="font-size: 20px; font-weight: 600; color: #1a1a1a; margin-bottom: 16px">
+                Hi {{ .Name }},
+              </div>
+              <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-bottom: 24px">
+                <p style="margin-bottom: 16px">
+                  We are pleased to inform you that your assessment for the Heirs Technologies
+                  {{ .TrackName }} Training Program is now ready to be taken.
+                </p>
+
+                <p style="margin-bottom: 16px">
+                  Please use the link below to access your assessment:
+                </p>
+
+                <div align="center">
+                  <a href="{{ .AssessmentUrl }}" class="button" style="color: #ffffff">Start Assessment</a>
+                </div>
+
+                <p style="margin-top: 8px; font-size: 13px; color: #666; text-align: center">
+                  Or copy and paste this link into your browser:<br />
+                  <a href="{{ .AssessmentUrl }}" style="color: #fe0000; word-break: break-all">{{ .AssessmentUrl }}</a>
+                </p>
+
+                <p style="margin-top: 24px; font-weight: 700; color: #1a1a1a">
+                  Important Details:
+                </p>
+                <ul>
+                  <li>You have {{ .AssessmentDurationDays }} days to complete this assessment</li>
+                  <li>The assessment must be completed on or before {{ .AssessmentDeadline }}</li>
+                  <li>
+                    Ensure you are in a properly lit and quiet environment with a stable internet
+                    connection
+                  </li>
+                  <li>Ensure your camera and microphone are on</li>
+                  <li>
+                    You are not allowed to use external resources or collaborate with others
+                  </li>
+                  <li>
+                    The assessment duration is approximately {{ .EstimatedDuration }} minutes
+                  </li>
+                </ul>
+
+                <p style="margin-top: 16px">
+                  If you experience any technical difficulties or have questions about the
+                  assessment, please contact
+                  <a href="mailto:mercy.ajiboye@heirstechnologies.com"
+                    style="color: #fe0000; text-decoration: none">Mercy Ajiboye</a>.
+                </p>
+
+                <p style="margin-top: 16px">
+                  We wish you the very best as you undertake this assessment.
+                </p>
+              </div>
+
+              <div style="
+                    height: 1px;
+                    background: linear-gradient(to right, transparent, #e0e0e0, transparent);
+                    margin: 32px 0;
+                  "></div>
+
+              <div class="signature">
+                <div style="font-weight: 700; color: #1a1a1a; font-size: 18px; margin-bottom: 4px">
+                  Mercy Ajiboye
+                </div>
+                <div style="color: #fe0000; font-weight: 600; font-size: 14px; margin-bottom: 4px">
+                  Program Coordinator
+                </div>
+                <div style="color: #666; font-size: 14px; margin-bottom: 16px">Heirs Tech Academy</div>
+              </div>
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="
+                  padding: 32px 24px;
+                  background-color: #f8f9fa;
+                  border-top: 1px solid #eaeaea;
+                  font-family: &quot;Mulish&quot;, Helvetica, Arial, sans-serif;
+                ">
+              <div style="color: #888; font-size: 13px; margin-bottom: 8px">
+                © 2026 Heirs Technologies. All rights reserved.
+              </div>
+
+              <div style="margin-top: 16px; font-size: 12px; color: #888">
+                This email was sent to {{ .Email }}. If you received this by mistake, please
+                ignore it.
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+
+</html>

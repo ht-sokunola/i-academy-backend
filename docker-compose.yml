@@ -1,0 +1,68 @@
+# Local stack: `docker compose up -d postgres redis mailpit`, then `pnpm start:dev`.
+# `docker compose --profile app up --build` also runs the API, worker and migrations in containers.
+# Host ports are overridable (POSTGRES_PORT, REDIS_PORT, SMTP_PORT, MAILPIT_PORT, API_PORT) so the
+# stack can run beside a native Postgres/Redis.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iacademy
+      POSTGRES_PASSWORD: iacademy
+      POSTGRES_DB: i_academy
+    ports: ['${POSTGRES_PORT:-5432}:5432']
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U iacademy -d i_academy']
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    ports: ['${REDIS_PORT:-6379}:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    ports: ['${SMTP_PORT:-1025}:1025', '${MAILPIT_PORT:-8025}:8025'] # SMTP, web UI at http://localhost:8025
+
+  migrate:
+    profiles: [app]
+    build: { context: ., target: migrate }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://iacademy:iacademy@postgres:5432/i_academy?schema=public
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    profiles: [app]
+    build: { context: ., target: runtime }
+    env_file: .env
+    environment: &app-env
+      DATABASE_URL: postgresql://iacademy:iacademy@postgres:5432/i_academy?schema=public
+      REDIS_URL: redis://redis:6379/0
+      SMTP_URL: smtp://mailpit:1025
+      EMAIL_TRANSPORT: smtp
+    ports: ['${API_PORT:-3009}:3009']
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    profiles: [app]
+    build: { context: ., target: runtime }
+    command: ['node', 'dist/worker.js']
+    # The image's HTTP healthcheck targets the API; the worker serves no HTTP. Monitor it through
+    # queue depth/age and process liveness instead.
+    healthcheck: { disable: true }
+    env_file: .env
+    environment: *app-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+volumes:
+  pgdata:

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+src/generated/
+.env
+.env.*.local
+*.pem
+.DS_Store
+openapi.json
+
+# Load/security test output (fixture holds a generated staff password)
+load/out/
+.semgrep.json

@@ -1,0 +1,177 @@
+<!doctype html>
+<html xmlns:th="http://www.thymeleaf.org">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Mulish:ital,wght@0,200..1000;1,200..1000&display=swap"
+    rel="stylesheet" />
+  <title>You're Invited to Heirs Tech Academy</title>
+  <style>
+    body,
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Mulish", Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      background-color: #f5f5f5;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .email-container {
+      max-width: 896px;
+      width: 100%;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 24px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+    }
+
+    .button {
+      display: inline-block;
+      background: #fe0000;
+      color: #ffffff;
+      text-decoration: none;
+      padding: 14px 32px;
+      border-radius: 50px;
+      font-weight: 600;
+      font-size: 14px;
+      margin: 16px 0 24px 0;
+      transition: background-color 0.3s ease;
+      box-shadow: 0 4px 12px rgba(254, 0, 0, 0.2);
+    }
+
+    @media screen and (max-width: 480px) {
+      .email-container {
+        width: 95% !important;
+      }
+
+      .button {
+        display: block !important;
+        text-align: center !important;
+      }
+    }
+  </style>
+</head>
+
+<body style="margin: 0; padding: 0; background-color: #f5f5f5">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#f5f5f5">
+    <tr>
+      <td align="center" style="padding: 20px">
+        <table class="email-container" border="0" cellspacing="0" cellpadding="0" bgcolor="#ffffff"
+          style="max-width: 896px; border-radius: 24px; overflow: hidden">
+          <!-- Header -->
+          <tr>
+            <td align="center" style="
+                  background: linear-gradient(135deg, #fe0000 0%, #d40000 100%);
+                  padding: 32px 24px;
+                ">
+              <table border="0" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="vertical-align: middle">
+                    <img src="https://iacademy-public-assets.s3.eu-west-1.amazonaws.com/ht-logo-white.png"
+                      alt="Heirs Tech Academy Logo" width="288" height="40" style="
+                          display: block;
+                          border: 0;
+                          object-fit: cover;
+                          object-position: center;
+                        " />
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <!-- Content -->
+          <tr>
+            <td style="
+                  padding: 40px 32px;
+                  font-family: &quot;Mulish&quot;, Helvetica, Arial, sans-serif;
+                ">
+              <h2 style="
+                    font-size: 24px;
+                    font-weight: 700;
+                    color: #1a1a1a;
+                    margin-bottom: 24px;
+                    margin-top: 0;
+                  ">
+                You've Been Invited to Heirs Tech Academy
+              </h2>
+              <div style="font-size: 20px; font-weight: 600; color: #1a1a1a; margin-bottom: 16px">
+                Hi {{ .Name }},
+              </div>
+              <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-bottom: 24px">
+                <p style="margin-bottom: 16px">
+                  An account has been created for you on the Heirs Tech Academy platform. To get started,
+                  you need to set up your password by clicking the button below.
+                </p>
+
+                <p style="margin-bottom: 24px; color: #4a4a4a; font-size: 14px;">
+                  Your login email is: <strong style="color: #1a1a1a;">{{ .Email }}</strong>
+                </p>
+
+                <div align="center">
+                  <a href="{{ .SetupUrl }}" class="button" style="color: #ffffff">Set Up Your Account</a>
+                </div>
+
+                <p style="margin-top: 16px; color: #888; font-size: 13px">
+                  This setup link expires in 48 hours. If you did not expect this invitation, please
+                  ignore this email.
+                </p>
+              </div>
+
+              <div style="
+                    height: 1px;
+                    background: linear-gradient(to right, transparent, #e0e0e0, transparent);
+                    margin: 32px 0;
+                  "></div>
+
+              <div class="signature">
+                <div style="font-weight: 700; color: #1a1a1a; font-size: 18px; margin-bottom: 4px">
+                  Mercy Ajiboye
+                </div>
+                <div style="color: #fe0000; font-weight: 600; font-size: 14px; margin-bottom: 4px">
+                  Program Coordinator
+                </div>
+                <div style="color: #666; font-size: 14px; margin-bottom: 16px">Heirs Tech Academy</div>
+              </div>
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="
+                  padding: 32px 24px;
+                  background-color: #f8f9fa;
+                  border-top: 1px solid #eaeaea;
+                  font-family: &quot;Mulish&quot;, Helvetica, Arial, sans-serif;
+                ">
+              <div style="color: #888; font-size: 13px; margin-bottom: 8px">
+                © 2026 Heirs Technologies. All rights reserved.
+              </div>
+
+              <div style="margin-top: 16px; font-size: 12px; color: #888">
+                This email was sent to {{ .Email }}. If you received this by mistake, please
+                ignore it.
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+
+</html>

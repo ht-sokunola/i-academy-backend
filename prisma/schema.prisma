@@ -1,0 +1,701 @@
+// i-Academy Portal data model. The tables up to `resources` were created by the portal's own
+// API (migrations 20251110… to 20260710…); this service took the database over unchanged.
+// Never use `db push` in shared environments: every change is a migration.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id                     String                  @id @default(uuid()) @db.Uuid
+  email                  String                  @unique
+  passwordHash           String                  @map("password_hash")
+  role                   Role                    @default(STUDENT)
+  status                 UserStatus              @default(ACTIVE)
+  createdAt              DateTime                @default(now()) @map("created_at")
+  updatedAt              DateTime                @updatedAt @map("updated_at")
+  lastLogin              DateTime?               @map("last_login")
+  failedLoginAttempts    Int                     @default(0) @map("failed_login_attempts")
+  lockedAt               DateTime?               @map("locked_at")
+  applicationNotes       ApplicationNote[]       @relation("ApplicationNoteAuthor")
+  applicationsReviewed   Application[]           @relation("ApplicationReviewer")
+  passwordResetTokens    PasswordResetToken[]
+  applicationNonceTokens ApplicationNonceToken[]
+  profile                Profile?
+  student                Student?
+  tutor                  Tutor?
+  emailTemplates         EmailTemplate[]         @relation("EmailTemplateCreator")
+  emailMessages          EmailMessage[]          @relation("EmailMessageSender")
+  resources              Resource[]
+  sessions               AuthSession[]
+
+  @@map("users")
+}
+
+model Profile {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @unique @map("user_id") @db.Uuid
+  firstName   String    @map("first_name")
+  lastName    String    @map("last_name")
+  phone       String?   @map("phone_number")
+  gender      String?
+  dateOfBirth DateTime? @map("date_of_birth")
+  address     String?
+  city        String?
+  state       String?
+  country     String?
+  avatarKey   String?   @map("avatar_key")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  user        User      @relation(fields: [userId], references: [id])
+
+  @@map("profiles")
+}
+
+model Application {
+  id                String                @id @default(uuid()) @db.Uuid
+  applicantEmail    String                @map("applicant_email")
+  firstName         String                @map("first_name")
+  lastName          String                @map("last_name")
+  phone             String?
+  status            ApplicationStatus     @default(PENDING)
+  metadata          Json?
+  submittedAt       DateTime              @default(now()) @map("submitted_at")
+  reviewedAt        DateTime?             @map("reviewed_at")
+  reviewerId        String?               @map("reviewer_id") @db.Uuid
+  applicationFormId String?               @map("application_form_id") @db.Uuid
+  cohortId          String?               @map("cohort_id") @db.Uuid
+  trackId           String?               @map("track_id") @db.Uuid
+  responses         Json?
+  documents         ApplicationDocument[]
+  notes             ApplicationNote[]
+  applicationForm   ApplicationForm?      @relation(fields: [applicationFormId], references: [id])
+  cohort            Cohort?               @relation(fields: [cohortId], references: [id])
+  track             Track?                @relation(fields: [trackId], references: [id])
+  reviewer          User?                 @relation("ApplicationReviewer", fields: [reviewerId], references: [id])
+
+  @@index([status])
+  @@index([cohortId])
+  @@index([trackId])
+  @@index([applicationFormId])
+  @@map("applications")
+}
+
+model ApplicationNote {
+  id            String      @id @default(uuid()) @db.Uuid
+  applicationId String      @map("application_id") @db.Uuid
+  authorId      String      @map("author_id") @db.Uuid
+  note          String
+  createdAt     DateTime    @default(now()) @map("created_at")
+  application   Application @relation(fields: [applicationId], references: [id])
+  author        User        @relation("ApplicationNoteAuthor", fields: [authorId], references: [id])
+
+  @@map("application_notes")
+}
+
+model ApplicationDocument {
+  id            String   @id @default(uuid()) @db.Uuid
+  applicationId String   @map("application_id") @db.Uuid
+  fileKey       String   @map("file_key")
+  fileName      String   @map("file_name")
+  fileType      String?  @map("file_type")
+  uploadedAt    DateTime @default(now()) @map("uploaded_at")
+
+  // OCR analysis fields
+  extractedText      String?   @map("extracted_text") @db.Text
+  extractionMethod   String?   @map("extraction_method")
+  classifiedType     String?   @map("classified_type")
+  classificationConf Float?    @map("classification_confidence")
+  signatureDetected  Boolean?  @map("signature_detected")
+  signatureConf      Float?    @map("signature_confidence")
+  ocrProcessedAt     DateTime? @map("ocr_processed_at")
+  ocrStatus          String?   @map("ocr_status")
+  ocrError           String?   @map("ocr_error")
+  ocrMetadata        Json?     @map("ocr_metadata")
+
+  // Admin review fields
+  reviewStatus    String?   @map("review_status")
+  reviewedBy      String?   @map("reviewed_by") @db.Uuid
+  reviewedAt      DateTime? @map("reviewed_at")
+  rejectionReason String?   @map("rejection_reason")
+
+  application Application @relation(fields: [applicationId], references: [id])
+
+  @@map("application_documents")
+}
+
+model Student {
+  id                String             @id @default(uuid()) @db.Uuid
+  userId            String             @unique @map("user_id") @db.Uuid
+  studentNumber     String             @unique @map("student_number")
+  enrollmentDate    DateTime           @map("enrollment_date")
+  status            StudentStatus      @default(ENROLLED)
+  cohortId          String?            @map("cohort_id") @db.Uuid
+  trackId           String?            @map("track_id") @db.Uuid
+  graduationDate    DateTime?          @map("graduation_date")
+  extras            Json?
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+  emergencyContacts EmergencyContact[]
+  enrollments       Enrollment[]
+  documents         StudentDocument[]
+  user              User               @relation(fields: [userId], references: [id])
+  cohort            Cohort?            @relation(fields: [cohortId], references: [id])
+  track             Track?             @relation(fields: [trackId], references: [id])
+
+  @@index([cohortId])
+  @@index([trackId])
+  @@map("students")
+}
+
+model Tutor {
+  id              String              @id @default(uuid()) @db.Uuid
+  userId          String              @unique @map("user_id") @db.Uuid
+  bio             String?
+  headline        String?
+  timezone        String?             @map("time_zone")
+  yearsExperience Int?                @map("years_experience")
+  status          TutorStatus         @default(INVITED)
+  specialties     Json?
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+  tracks          TrackTutor[]
+  availabilities  TutorAvailability[]
+  documents       TutorDocument[]
+  user            User                @relation(fields: [userId], references: [id])
+
+  @@index([status])
+  @@map("tutors")
+}
+
+model TutorAvailability {
+  id        String  @id @default(uuid()) @db.Uuid
+  tutorId   String  @map("tutor_id") @db.Uuid
+  dayOfWeek Int     @map("day_of_week")
+  startTime Int     @map("start_minutes")
+  endTime   Int     @map("end_minutes")
+  note      String?
+  tutor     Tutor   @relation(fields: [tutorId], references: [id])
+
+  @@index([tutorId, dayOfWeek])
+  @@map("tutor_availabilities")
+}
+
+model TutorDocument {
+  id         String                 @id @default(uuid()) @db.Uuid
+  tutorId    String                 @map("tutor_id") @db.Uuid
+  fileKey    String                 @map("file_key")
+  fileName   String                 @map("file_name")
+  fileType   String?                @map("file_type")
+  category   TutorDocumentCategory? @map("category")
+  expiresAt  DateTime?              @map("expires_at")
+  metadata   Json?
+  uploadedAt DateTime               @default(now()) @map("uploaded_at")
+  tutor      Tutor                  @relation(fields: [tutorId], references: [id])
+
+  @@index([tutorId])
+  @@map("tutor_documents")
+}
+
+model EmergencyContact {
+  id           String  @id @default(uuid()) @db.Uuid
+  studentId    String  @map("student_id") @db.Uuid
+  name         String
+  relationship String
+  phone        String
+  email        String
+  address      String  @default("")
+  student      Student @relation(fields: [studentId], references: [id])
+
+  @@map("emergency_contacts")
+}
+
+model StudentDocument {
+  id         String   @id @default(uuid()) @db.Uuid
+  studentId  String   @map("student_id") @db.Uuid
+  fileKey    String   @map("file_key")
+  fileName   String   @map("file_name")
+  fileType   String?  @map("file_type")
+  uploadedAt DateTime @default(now()) @map("uploaded_at")
+  student    Student  @relation(fields: [studentId], references: [id])
+
+  @@map("student_documents")
+}
+
+model Course {
+  id            String         @id @default(uuid()) @db.Uuid
+  code          String         @unique
+  title         String
+  description   String?
+  durationWeeks Int?
+  capacity      Int?
+  isActive      Boolean        @default(true) @map("is_active")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+  modules       CourseModule[]
+  enrollments   Enrollment[]
+
+  @@map("courses")
+}
+
+model CourseModule {
+  id       String  @id @default(uuid()) @db.Uuid
+  courseId String  @map("course_id") @db.Uuid
+  title    String
+  order    Int
+  summary  String?
+  course   Course  @relation(fields: [courseId], references: [id])
+
+  @@unique([courseId, order])
+  @@map("course_modules")
+}
+
+model Enrollment {
+  id             String             @id @default(uuid()) @db.Uuid
+  studentId      String             @map("student_id") @db.Uuid
+  courseId       String             @map("course_id") @db.Uuid
+  status         EnrollmentStatus   @default(ACTIVE)
+  startDate      DateTime           @map("start_date")
+  completionDate DateTime?          @map("completion_date")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+  attendance     AttendanceRecord[]
+  course         Course             @relation(fields: [courseId], references: [id])
+  student        Student            @relation(fields: [studentId], references: [id])
+  progress       ProgressSnapshot[]
+
+  @@unique([studentId, courseId])
+  @@map("enrollments")
+}
+
+model AttendanceRecord {
+  id           String           @id @default(uuid()) @db.Uuid
+  enrollmentId String           @map("enrollment_id") @db.Uuid
+  sessionDate  DateTime         @map("session_date")
+  status       AttendanceStatus @default(PRESENT)
+  notes        String?
+  recordedAt   DateTime         @default(now()) @map("recorded_at")
+  enrollment   Enrollment       @relation(fields: [enrollmentId], references: [id])
+
+  @@unique([enrollmentId, sessionDate])
+  @@map("attendance_records")
+}
+
+model ProgressSnapshot {
+  id           String         @id @default(uuid()) @db.Uuid
+  enrollmentId String         @map("enrollment_id") @db.Uuid
+  milestone    String
+  status       ProgressStatus @default(NOT_STARTED)
+  score        Float?
+  recordedAt   DateTime       @default(now()) @map("recorded_at")
+  metadata     Json?
+  enrollment   Enrollment     @relation(fields: [enrollmentId], references: [id])
+
+  @@index([enrollmentId, milestone])
+  @@map("progress_snapshots")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  token     String    @unique
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  user      User      @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model ApplicationNonceToken {
+  id        String          @id @default(uuid()) @db.Uuid
+  userId    String          @map("user_id") @db.Uuid
+  token     String          @unique
+  cohortId  String          @map("cohort_id") @db.Uuid
+  formId    String          @map("form_id") @db.Uuid
+  expiresAt DateTime        @map("expires_at")
+  usedAt    DateTime?       @map("used_at")
+  createdAt DateTime        @default(now()) @map("created_at")
+  user      User            @relation(fields: [userId], references: [id])
+  cohort    Cohort          @relation(fields: [cohortId], references: [id])
+  form      ApplicationForm @relation(fields: [formId], references: [id])
+
+  @@index([userId])
+  @@map("application_nonce_tokens")
+}
+
+model ApiKey {
+  id        String    @id @default(uuid()) @db.Uuid
+  key       String    @unique
+  name      String
+  isActive  Boolean   @default(true) @map("is_active")
+  expiresAt DateTime? @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  lastUsed  DateTime? @map("last_used")
+
+  @@index([key])
+  @@map("api_keys")
+}
+
+model ApplicationForm {
+  id                     String                  @id @default(uuid()) @db.Uuid
+  name                   String
+  description            String?
+  isActive               Boolean                 @default(true) @map("is_active")
+  createdAt              DateTime                @default(now()) @map("created_at")
+  updatedAt              DateTime                @updatedAt @map("updated_at")
+  fields                 Json
+  applications           Application[]
+  cohorts                Cohort[]
+  applicationNonceTokens ApplicationNonceToken[]
+
+  @@map("application_forms")
+}
+
+model Track {
+  id           String        @id @default(uuid()) @db.Uuid
+  name         String
+  description  String
+  syllabus     Json
+  status       TrackStatus   @default(DRAFT)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  cohorts      CohortTrack[]
+  tutors       TrackTutor[]
+  students     Student[]
+  applications Application[]
+  resources    Resource[]
+
+  @@index([status])
+  @@map("tracks")
+}
+
+model Cohort {
+  id                     String                  @id @default(uuid()) @db.Uuid
+  name                   String
+  instructorName         String?                 @map("instructor_name")
+  startDate              DateTime                @map("start_date")
+  endDate                DateTime                @map("end_date")
+  maxStudents            Int                     @map("max_students")
+  status                 CohortStatus            @default(DRAFT)
+  acceptingApplications  Boolean                 @default(false) @map("accepting_applications")
+  applicationStartAt     DateTime?               @map("application_start_at")
+  applicationEndAt       DateTime?               @map("application_end_at")
+  applicationFormId      String?                 @map("application_form_id") @db.Uuid
+  createdAt              DateTime                @default(now()) @map("created_at")
+  updatedAt              DateTime                @updatedAt @map("updated_at")
+  description            String
+  applications           Application[]
+  students               Student[]
+  tracks                 CohortTrack[]
+  applicationForm        ApplicationForm?        @relation(fields: [applicationFormId], references: [id])
+  applicationNonceTokens ApplicationNonceToken[]
+
+  @@index([status])
+  @@index([applicationFormId])
+  @@map("cohorts")
+}
+
+model CohortTrack {
+  id         String   @id @default(uuid()) @db.Uuid
+  cohortId   String   @map("cohort_id") @db.Uuid
+  trackId    String   @map("track_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  cohort     Cohort   @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  track      Track    @relation(fields: [trackId], references: [id], onDelete: Cascade)
+
+  @@unique([cohortId, trackId])
+  @@index([cohortId])
+  @@index([trackId])
+  @@map("cohort_tracks")
+}
+
+model TrackTutor {
+  id         String   @id @default(uuid()) @db.Uuid
+  trackId    String   @map("track_id") @db.Uuid
+  tutorId    String   @map("tutor_id") @db.Uuid
+  role       String?
+  assignedAt DateTime @default(now()) @map("assigned_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  track      Track    @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  tutor      Tutor    @relation(fields: [tutorId], references: [id], onDelete: Cascade)
+
+  @@unique([trackId, tutorId])
+  @@index([trackId])
+  @@index([tutorId])
+  @@map("track_tutors")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id")
+  userEmail  String?  @map("user_email")
+  userRole   String?  @map("user_role")
+  method     String
+  path       String
+  statusCode Int?     @map("status_code")
+  duration   Int?
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([method, path])
+  @@map("audit_logs")
+}
+
+model RolePermission {
+  id         String   @id @default(uuid()) @db.Uuid
+  role       Role
+  permission String
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@unique([role, permission])
+  @@index([role])
+  @@map("role_permissions")
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  TRAINER
+  STUDENT
+  TUTOR
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING
+  LOCKED
+}
+
+enum ApplicationStatus {
+  PENDING
+  REVIEWING
+  APPROVED
+  REJECTED
+  ASSESSMENT_SCHEDULED
+  ASSESSMENT_SUBMITTED
+  AWAITING_ADMISSION
+  ADMISSION_OFFERED
+  ADMISSION_ACCEPTED
+  ADMISSION_REJECTED
+}
+
+enum StudentStatus {
+  ENROLLED
+  ONBOARDING
+  ONBOARDING_SUBMITTED
+  ONBOARDING_ACCEPTED
+  ONBOARDING_REJECTED
+  GRADUATED
+  WITHDRAWN
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  COMPLETED
+  WITHDRAWN
+  SUSPENDED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  EXCUSED
+  LATE
+}
+
+enum ProgressStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  BLOCKED
+}
+
+enum TutorStatus {
+  INVITED
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum TutorDocumentCategory {
+  NDA
+  BACKGROUND_CHECK
+  CERTIFICATION
+  OTHER
+}
+
+enum CohortStatus {
+  DRAFT
+  UPCOMING
+  ACTIVE
+  COMPLETED
+}
+
+enum TrackStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum EmailRecipientType {
+  ADMINS
+  TUTORS
+  STUDENTS
+  COHORT
+  TRACK
+}
+
+enum EmailMessageStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+}
+
+model EmailTemplate {
+  id           String         @id @default(uuid()) @db.Uuid
+  name         String
+  subject      String
+  body         String         @db.Text
+  placeholders Json           @default("[]")
+  createdById  String         @map("created_by_id") @db.Uuid
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  createdBy    User           @relation("EmailTemplateCreator", fields: [createdById], references: [id])
+  messages     EmailMessage[] @relation("EmailMessageTemplate")
+
+  @@index([createdById])
+  @@map("email_templates")
+}
+
+model EmailMessage {
+  id              String             @id @default(uuid()) @db.Uuid
+  templateId      String?            @map("template_id") @db.Uuid
+  subject         String
+  body            String             @db.Text
+  recipientType   EmailRecipientType @map("recipient_type")
+  recipientFilter Json?              @map("recipient_filter")
+  totalRecipients Int                @default(0) @map("total_recipients")
+  successCount    Int                @default(0) @map("success_count")
+  failCount       Int                @default(0) @map("fail_count")
+  status          EmailMessageStatus @default(PENDING)
+  sentById        String             @map("sent_by_id") @db.Uuid
+  sentAt          DateTime?          @map("sent_at")
+  createdAt       DateTime           @default(now()) @map("created_at")
+  template        EmailTemplate?     @relation("EmailMessageTemplate", fields: [templateId], references: [id])
+  sentBy          User               @relation("EmailMessageSender", fields: [sentById], references: [id])
+
+  @@index([templateId])
+  @@index([sentById])
+  @@index([status])
+  @@index([createdAt])
+  @@map("email_messages")
+}
+
+enum ResourceType {
+  PDF
+  YOUTUBE
+  AUDIO
+  LINK
+}
+
+model Resource {
+  id          String       @id @default(uuid()) @db.Uuid
+  title       String
+  description String?
+  type        ResourceType
+  url         String
+  size        Int?
+  duration    Int?
+  mimeType    String?      @map("mime_type")
+  thumbnail   String?
+  metadata    Json?
+  trackId     String       @map("track_id") @db.Uuid
+  track       Track        @relation(fields: [trackId], references: [id])
+  createdById String       @map("created_by_id") @db.Uuid
+  createdBy   User         @relation(fields: [createdById], references: [id])
+  isPublished Boolean      @default(false) @map("is_published")
+  position    Int          @default(0)
+  deletedAt   DateTime?    @map("deleted_at")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  @@index([trackId])
+  @@index([type])
+  @@index([createdById])
+  @@map("resources")
+}
+
+// ───────────── Added by the backend service ─────────────
+
+/// One row per refresh token. Rotation revokes the row and creates the next one in the same
+/// family; a revoked token that comes back revokes the whole family (reuse detection).
+model AuthSession {
+  id                String    @id @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  familyId          String    @map("family_id") @db.Uuid
+  refreshTokenHash  String    @unique @map("refresh_token_hash") @db.VarChar(64)
+  rotatedFromId     String?   @map("rotated_from_id") @db.Uuid
+  idleExpiresAt     DateTime  @map("idle_expires_at")
+  absoluteExpiresAt DateTime  @map("absolute_expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+  revokedReason     String?   @map("revoked_reason") @db.VarChar(40)
+  userAgent         String?   @map("user_agent") @db.VarChar(300)
+  ipHash            String?   @map("ip_hash") @db.VarChar(64)
+  lastUsedAt        DateTime  @default(now()) @map("last_used_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@map("auth_sessions")
+}
+
+enum EmailOutboxStatus {
+  QUEUED
+  SENDING
+  SENT
+  FAILED
+}
+
+/// Transactional email outbox: written in the same transaction as the change that causes the
+/// email, sent by the worker. `email_messages` above is the admin's bulk-message log, not this.
+model EmailOutbox {
+  id                String            @id @db.Uuid
+  templateKey       String            @map("template_key") @db.VarChar(60)
+  userId            String?           @map("user_id") @db.Uuid
+  toEmail           String            @map("to_email") @db.VarChar(254)
+  subject           String            @db.VarChar(200)
+  /// Template variables, AES-256-GCM encrypted (they may hold one-time links). Cleared once sent.
+  payloadEnc        String?           @map("payload_enc")
+  status            EmailOutboxStatus @default(QUEUED)
+  providerMessageId String?           @map("provider_message_id") @db.VarChar(200)
+  attempts          Int               @default(0) @db.SmallInt
+  lastError         String?           @map("last_error") @db.VarChar(500)
+  queuedAt          DateTime          @default(now()) @map("queued_at")
+  sentAt            DateTime?         @map("sent_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  @@index([status, queuedAt])
+  @@index([userId, queuedAt])
+  @@map("email_outbox")
+}

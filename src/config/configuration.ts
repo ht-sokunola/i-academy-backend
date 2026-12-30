@@ -1,0 +1,96 @@
+import { registerAs } from '@nestjs/config';
+
+const pem = (value: string | undefined): string => (value ?? '').replace(/\\n/g, '\n');
+const list = (value: string | undefined): string[] =>
+  (value ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+export const appConfig = registerAs('app', () => ({
+  env: process.env.NODE_ENV as 'development' | 'test' | 'staging' | 'production',
+  port: Number(process.env.PORT),
+  logLevel: process.env.LOG_LEVEL as string,
+  corsOrigins: list(process.env.CORS_ORIGINS),
+  trustProxy: Number(process.env.TRUST_PROXY),
+  swaggerEnabled: String(process.env.SWAGGER_ENABLED) === 'true',
+  /** The portal frontend; links in emails (reset password, apply, set up account) point here. */
+  webBaseUrl: (process.env.WEB_BASE_URL as string).replace(/\/$/, ''),
+}));
+
+export const dbConfig = registerAs('db', () => ({
+  url: process.env.DATABASE_URL as string,
+  poolMax: Number(process.env.DATABASE_POOL_MAX),
+}));
+
+export const redisConfig = registerAs('redis', () => ({
+  url: process.env.REDIS_URL as string,
+}));
+
+export const authConfig = registerAs('auth', () => ({
+  privateKey: pem(process.env.JWT_PRIVATE_KEY),
+  publicKey: pem(process.env.JWT_PUBLIC_KEY),
+  keyId: process.env.JWT_KEY_ID as string,
+  /** Rotation: the retired verification key stays trusted until its tokens have expired. */
+  previousPublicKey: pem(process.env.JWT_PREVIOUS_PUBLIC_KEY) || null,
+  previousKeyId: process.env.JWT_PREVIOUS_KEY_ID || null,
+  issuer: process.env.JWT_ISSUER as string,
+  audience: process.env.JWT_AUDIENCE as string,
+  accessTokenTtlSeconds: Number(process.env.ACCESS_TOKEN_TTL_SECONDS),
+  refreshIdleHours: Number(process.env.REFRESH_IDLE_HOURS),
+  refreshAbsoluteDays: Number(process.env.REFRESH_ABSOLUTE_DAYS),
+  /** Link in the "set up your account" email sent to invited staff and tutors. */
+  setupTtlHours: Number(process.env.SETUP_TTL_HOURS),
+  resetTtlMinutes: Number(process.env.RESET_TTL_MINUTES),
+  /** Link in the "complete your application" email. */
+  applicationLinkTtlHours: Number(process.env.APPLICATION_LINK_TTL_HOURS),
+  maxFailedLogins: Number(process.env.MAX_FAILED_LOGINS),
+  /** OAuth client id that Google ID tokens must be issued for; empty disables Google sign-in. */
+  googleClientId: process.env.GOOGLE_CLIENT_ID ?? '',
+}));
+
+export const securityConfig = registerAs('security', () => ({
+  encryptionKey: process.env.APP_ENCRYPTION_KEY as string,
+  previousEncryptionKeys: list(process.env.APP_ENCRYPTION_KEY_PREVIOUS),
+  hashPepper: process.env.HASH_PEPPER as string,
+  passwordBreachCheck: process.env.PASSWORD_BREACH_CHECK as 'hibp' | 'off',
+  hibpApiUrl: process.env.HIBP_API_URL as string,
+  hibpTimeoutMs: Number(process.env.HIBP_TIMEOUT_MS),
+}));
+
+export const emailConfig = registerAs('email', () => ({
+  transport: process.env.EMAIL_TRANSPORT as 'smtp' | 'log' | 'memory',
+  smtpUrl: process.env.SMTP_URL ?? '',
+  from: process.env.EMAIL_FROM as string,
+  replyTo: process.env.EMAIL_REPLY_TO ?? '',
+  ratePerSecond: Number(process.env.EMAIL_RATE_PER_SECOND),
+  concurrency: Number(process.env.EMAIL_CONCURRENCY),
+  /** IANA timezone used to render dates and times in outbound emails. */
+  timezone: process.env.EMAIL_TIMEZONE as string,
+}));
+
+export const storageConfig = registerAs('storage', () => ({
+  driver: process.env.STORAGE_DRIVER as 's3' | 'memory',
+  bucket: process.env.S3_BUCKET_NAME ?? '',
+  region: process.env.AWS_REGION ?? '',
+  /** Only for S3-compatible stores such as MinIO; leave empty for AWS. */
+  endpoint: process.env.S3_ENDPOINT ?? '',
+}));
+
+export const allConfigs = [
+  appConfig,
+  dbConfig,
+  redisConfig,
+  authConfig,
+  securityConfig,
+  emailConfig,
+  storageConfig,
+];
+
+export type AppConfig = ReturnType<typeof appConfig>;
+export type DbConfig = ReturnType<typeof dbConfig>;
+export type RedisConfig = ReturnType<typeof redisConfig>;
+export type AuthConfig = ReturnType<typeof authConfig>;
+export type SecurityConfig = ReturnType<typeof securityConfig>;
+export type EmailConfig = ReturnType<typeof emailConfig>;
+export type StorageConfig = ReturnType<typeof storageConfig>;

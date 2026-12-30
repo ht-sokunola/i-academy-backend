@@ -1,0 +1,73 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { EmailConfig } from '../../config';
+import { CLOCK, Clock } from '../../core/clock/clock';
+import { EmailOutbox } from './email-outbox.service';
+import { EmailOutboxRepository } from './email-outbox.repository';
+import { EmailRenderer } from './email-renderer.service';
+import { EMAIL_SENDER, EmailSender, EmailTemplateKey, PermanentEmailError } from './email.types';
+
+const STALE_SENDING_MS = 10 * 60_000;
+
+export type DispatchResult = 'sent' | 'skipped' | 'failed';
+
+/**
+ * Sends one outbox message (runs in the worker). Idempotent: a message is claimed with a
+ * conditional update, and the provider gets the message id as idempotency key.
+ */
+@Injectable()
+export class EmailDispatchService {
+  private readonly logger = new Logger(EmailDispatchService.name);
+  private readonly email: EmailConfig;
+
+  constructor(
+    private readonly repo: EmailOutboxRepository,
+    private readonly outbox: EmailOutbox,
+    private readonly renderer: EmailRenderer,
+    @Inject(EMAIL_SENDER) private readonly sender: EmailSender,
+    @Inject(CLOCK) private readonly clock: Clock,
+    config: ConfigService,
+  ) {
+    this.email = config.getOrThrow<EmailConfig>('email');
+  }
+
+  /**
+   * @param finalAttempt when true a transient failure is recorded as FAILED instead of retried.
+   * Transient failures are re-thrown so BullMQ retries with backoff.
+   */
+  async dispatch(id: string, finalAttempt = false): Promise<DispatchResult> {
+    const claimed = await this.repo.claim(id, new Date(Date.now() - STALE_SENDING_MS));
+    if (!claimed) return 'skipped';
+    const message = await this.repo.findById(id);
+    if (!message?.payloadEnc) {
+      await this.repo.markFailed(id, 'Missing payload');
+      return 'failed';
+    }
+    try {
+      const payload = this.outbox.openPayload(message.payloadEnc);
+      const rendered = this.renderer.render(
+        message.templateKey as EmailTemplateKey,
+        message.subject,
+        payload,
+      );
+      const providerId = await this.sender.send({
+        idempotencyKey: message.id,
+        to: message.toEmail,
+        from: this.email.from,
+        replyTo: this.email.replyTo,
+        email: rendered,
+      });
+      await this.repo.markSent(id, providerId, this.clock.now());
+      return 'sent';
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      if (err instanceof PermanentEmailError || finalAttempt) {
+        this.logger.warn({ id, template: message.templateKey, reason }, 'Email failed permanently');
+        await this.repo.markFailed(id, reason);
+        return 'failed';
+      }
+      await this.repo.release(id, reason);
+      throw err;
+    }
+  }
+}

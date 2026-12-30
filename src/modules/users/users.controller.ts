@@ -1,0 +1,166 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Public } from '../../common/decorators/public.decorator';
+import { ADMIN_ROLES, Authenticated, Roles } from '../../common/decorators/roles.decorator';
+import { paged } from '../../common/interceptors/response-envelope.interceptor';
+import { ParseId } from '../../common/pipes/parse-id.pipe';
+import type { AuthenticatedUser } from '../../common/types/authenticated-user';
+import { Role } from '../../generated/prisma/enums';
+import { MessageDto } from '../auth/dto/auth.responses';
+import {
+  CreateUserDto,
+  ListUsersQueryDto,
+  UpdateRoleDto,
+  UpdateStatusDto,
+  UpdateUserDto,
+  UploadAvatarDto,
+} from './dto/users.dto';
+import { RoleOptionDto, UserDto } from './dto/users.responses';
+import { UsersService } from './users.service';
+
+@ApiTags('users')
+@ApiBearerAuth()
+@Controller('users')
+export class UsersController {
+  constructor(private readonly users: UsersService) {}
+
+  @Public()
+  @Get('roles')
+  @ApiOperation({ summary: 'The roles a user can hold' })
+  @ApiOkResponse({ type: [RoleOptionDto] })
+  roles(): RoleOptionDto[] {
+    return Object.values(Role).map((role) => ({ role, key: role.toLowerCase() }));
+  }
+
+  @Roles(...ADMIN_ROLES)
+  @Get()
+  @ApiOperation({ summary: 'List users, with counts per status' })
+  @ApiOkResponse({ type: [UserDto] })
+  async list(@Query() query: ListUsersQueryDto) {
+    const result = await this.users.list(query);
+    return paged(result.users, result.pagination, { counts: result.counts });
+  }
+
+  @Post()
+  @ApiOperation({
+    summary: 'Create a user (super admin). Staff and tutors are emailed a set-up link.',
+  })
+  @ApiCreatedResponse({ type: UserDto })
+  create(@Body() dto: CreateUserDto): Promise<UserDto> {
+    return this.users.create(dto);
+  }
+
+  @Authenticated()
+  @Get('me')
+  @ApiOperation({ summary: 'The signed-in user, with their profile picture' })
+  @ApiOkResponse({ type: UserDto })
+  me(@CurrentUser() user: AuthenticatedUser): Promise<UserDto> {
+    return this.users.get(user.id);
+  }
+
+  @Roles(...ADMIN_ROLES)
+  @Get(':id')
+  @ApiOperation({ summary: 'One user' })
+  @ApiOkResponse({ type: UserDto })
+  get(@Param('id', ParseId) id: string): Promise<UserDto> {
+    return this.users.get(id);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Change a user (super admin)' })
+  @ApiOkResponse({ type: UserDto })
+  update(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+    @Body() dto: UpdateUserDto,
+  ): Promise<UserDto> {
+    return this.users.update(actor, id, dto);
+  }
+
+  @Patch(':id/role')
+  @ApiOperation({ summary: "Change a user's role (super admin)" })
+  @ApiOkResponse({ type: UserDto })
+  updateRole(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+    @Body() dto: UpdateRoleDto,
+  ): Promise<UserDto> {
+    return this.users.updateRole(actor, id, dto.role);
+  }
+
+  @Roles(...ADMIN_ROLES)
+  @Patch(':id/status')
+  @ApiOperation({
+    summary: 'Activate, deactivate or suspend a user. Admins cannot change admin accounts.',
+  })
+  @ApiOkResponse({ type: UserDto })
+  updateStatus(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+    @Body() dto: UpdateStatusDto,
+  ): Promise<UserDto> {
+    return this.users.updateStatus(actor, id, dto.status);
+  }
+
+  @Authenticated()
+  @Post(':id/avatar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Set a profile picture (your own, or any as an admin)' })
+  @ApiOkResponse({ type: UserDto })
+  uploadAvatar(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+    @Body() dto: UploadAvatarDto,
+  ): Promise<UserDto> {
+    return this.users.uploadAvatar(actor, id, dto);
+  }
+
+  @Authenticated()
+  @Delete(':id/avatar')
+  @ApiOperation({ summary: 'Remove a profile picture (your own, or any as an admin)' })
+  @ApiOkResponse({ type: UserDto })
+  deleteAvatar(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+  ): Promise<UserDto> {
+    return this.users.deleteAvatar(actor, id);
+  }
+
+  @Roles(...ADMIN_ROLES)
+  @Post(':id/resend-invitation')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Email a fresh account set-up link' })
+  @ApiOkResponse({ type: MessageDto })
+  async resendInvitation(@Param('id', ParseId) id: string): Promise<MessageDto> {
+    await this.users.resendInvitation(id);
+    return { message: 'Invitation email resent successfully' };
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: 'Deactivate a user (super admin). The account is kept.' })
+  @ApiOkResponse({ type: UserDto })
+  remove(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+  ): Promise<UserDto> {
+    return this.users.deactivate(actor, id);
+  }
+}

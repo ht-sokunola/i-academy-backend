@@ -1,0 +1,211 @@
+import { Injectable } from '@nestjs/common';
+import { pagination } from '../../common/dto/pagination.dto';
+import { DomainError } from '../../common/errors/domain.error';
+import { ErrorCode } from '../../common/errors/error-codes';
+import { PrismaRepository } from '../../core/prisma/prisma.repository';
+import type { Prisma } from '../../generated/prisma/client';
+import { CohortStatus, StudentStatus, TrackStatus } from '../../generated/prisma/enums';
+import type {
+  AddTutorsDto,
+  CreateTrackDto,
+  ListTracksQueryDto,
+  SyllabusItemDto,
+  TrackDto,
+  UpdateTrackDto,
+} from './tracks.dto';
+
+const include = {
+  cohorts: { select: { cohort: { select: { id: true, name: true, status: true } } } },
+  tutors: {
+    select: {
+      role: true,
+      tutor: {
+        select: {
+          id: true,
+          user: { select: { profile: { select: { firstName: true, lastName: true } } } },
+        },
+      },
+    },
+  },
+  _count: { select: { cohorts: true } },
+} satisfies Prisma.TrackInclude;
+
+type TrackRow = Prisma.TrackGetPayload<{ include: typeof include }>;
+
+const notFound = () => DomainError.notFound('Track not found');
+
+@Injectable()
+export class TracksService extends PrismaRepository {
+  /** Anyone may browse the tracks on offer; drafts, retired tracks and tutors need a sign-in. */
+  async list(query: ListTracksQueryDto, signedIn: boolean) {
+    const where: Prisma.TrackWhereInput = {
+      ...(signedIn
+        ? query.status
+          ? { status: query.status }
+          : {}
+        : { status: TrackStatus.ACTIVE }),
+      ...(query.cohortId ? { cohorts: { some: { cohortId: query.cohortId } } } : {}),
+    };
+    const [rows, total] = await Promise.all([
+      this.db.track.findMany({
+        where,
+        include,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: query.skip,
+        take: query.limit,
+      }),
+      this.db.track.count({ where }),
+    ]);
+    return { tracks: rows.map((r) => present(r, signedIn)), pagination: pagination(query, total) };
+  }
+
+  async get(id: string, signedIn: boolean): Promise<TrackDto> {
+    const track = await this.db.track.findUnique({ where: { id }, include });
+    if (!track || (!signedIn && track.status !== TrackStatus.ACTIVE)) throw notFound();
+    return present(track, signedIn);
+  }
+
+  async create(input: CreateTrackDto): Promise<TrackDto> {
+    assertUniqueTitles(input.syllabus);
+    await this.assertNameFree(input.name);
+    const track = await this.db.track.create({
+      data: {
+        name: input.name,
+        description: input.description,
+        syllabus: toJson(input.syllabus),
+        status: input.status ?? TrackStatus.DRAFT,
+      },
+      include,
+    });
+    return present(track, true);
+  }
+
+  async update(id: string, input: UpdateTrackDto): Promise<TrackDto> {
+    await this.require(id);
+    if (input.syllabus) assertUniqueTitles(input.syllabus);
+    if (input.name !== undefined) await this.assertNameFree(input.name, id);
+    const track = await this.db.track.update({
+      where: { id },
+      data: {
+        name: input.name,
+        description: input.description,
+        status: input.status,
+        ...(input.syllabus ? { syllabus: toJson(input.syllabus) } : {}),
+      },
+      include,
+    });
+    return present(track, true);
+  }
+
+  /** Adds tutors to the track; a tutor already on it keeps their place and gets the new role. */
+  async addTutors(id: string, input: AddTutorsDto): Promise<TrackDto> {
+    await this.require(id);
+    const ids = [...new Set(input.tutors.map((t) => t.tutorId))];
+    const found = await this.db.tutor.count({ where: { id: { in: ids } } });
+    if (found !== ids.length) {
+      throw DomainError.validation('tutors', 'One of the tutors chosen no longer exists.');
+    }
+    await this.db.$transaction(
+      input.tutors.map((t) =>
+        this.db.trackTutor.upsert({
+          where: { trackId_tutorId: { trackId: id, tutorId: t.tutorId } },
+          create: { trackId: id, tutorId: t.tutorId, role: t.role ?? null },
+          update: t.role === undefined ? {} : { role: t.role },
+        }),
+      ),
+    );
+    return this.get(id, true);
+  }
+
+  /** Tracks are archived, never deleted: students and applications keep pointing at them. */
+  async archive(id: string): Promise<TrackDto> {
+    const track = await this.require(id);
+    if (track.status === TrackStatus.ARCHIVED) {
+      throw DomainError.badRequest(ErrorCode.CONFLICT, 'Track is already archived');
+    }
+    const [cohorts, students] = await Promise.all([
+      this.db.cohortTrack.count({
+        where: {
+          trackId: id,
+          cohort: { status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] } },
+        },
+      }),
+      this.db.student.count({ where: { trackId: id, status: StudentStatus.ENROLLED } }),
+    ]);
+    if (cohorts > 0) {
+      throw DomainError.badRequest(
+        ErrorCode.CONFLICT,
+        `This track is in use by ${cohorts} active ${cohorts === 1 ? 'cohort' : 'cohorts'} and cannot be archived.`,
+      );
+    }
+    if (students > 0) {
+      throw DomainError.badRequest(
+        ErrorCode.CONFLICT,
+        `This track has ${students} enrolled ${students === 1 ? 'student' : 'students'}. Reassign or withdraw them first.`,
+      );
+    }
+    const archived = await this.db.track.update({
+      where: { id },
+      data: { status: TrackStatus.ARCHIVED },
+      include,
+    });
+    return present(archived, true);
+  }
+
+  private async require(id: string) {
+    const track = await this.db.track.findUnique({ where: { id }, select: { status: true } });
+    if (!track) throw notFound();
+    return track;
+  }
+
+  private async assertNameFree(name: string, exceptId?: string): Promise<void> {
+    const taken = await this.db.track.findFirst({
+      where: {
+        name: { equals: name, mode: 'insensitive' },
+        ...(exceptId ? { id: { not: exceptId } } : {}),
+      },
+      select: { id: true },
+    });
+    if (taken) {
+      throw DomainError.conflict(
+        ErrorCode.CONFLICT,
+        'A track with this name already exists',
+        'name',
+      );
+    }
+  }
+}
+
+function assertUniqueTitles(items: SyllabusItemDto[]): void {
+  const titles = items.map((i) => i.title.trim().toLowerCase());
+  if (new Set(titles).size !== titles.length) {
+    throw DomainError.validation('syllabus', 'Syllabus items must have unique titles');
+  }
+}
+
+const toJson = (items: SyllabusItemDto[]): Prisma.InputJsonValue =>
+  items.map((i) => ({ title: i.title, description: i.description }));
+
+function present(track: TrackRow, signedIn: boolean): TrackDto {
+  return {
+    id: track.id,
+    name: track.name,
+    description: track.description,
+    syllabus: track.syllabus as unknown as SyllabusItemDto[],
+    status: track.status,
+    cohortCount: track._count.cohorts,
+    cohorts: track.cohorts.map(({ cohort }) => cohort),
+    ...(signedIn
+      ? {
+          tutors: track.tutors.map(({ role, tutor }) => ({
+            id: tutor.id,
+            role,
+            firstName: tutor.user.profile?.firstName ?? '',
+            lastName: tutor.user.profile?.lastName ?? '',
+          })),
+        }
+      : {}),
+    createdAt: track.createdAt.toISOString(),
+    updatedAt: track.updatedAt.toISOString(),
+  };
+}

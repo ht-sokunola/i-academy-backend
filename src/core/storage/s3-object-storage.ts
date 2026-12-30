@@ -1,0 +1,48 @@
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { Logger } from '@nestjs/common';
+import type { StorageConfig } from '../../config';
+import { ObjectStorage } from './object-storage';
+
+/** S3, with credentials from the standard AWS chain (task role in production). */
+export class S3ObjectStorage extends ObjectStorage {
+  private readonly logger = new Logger(S3ObjectStorage.name);
+  private readonly client: S3Client;
+  private readonly bucket: string;
+
+  constructor(config: StorageConfig) {
+    super();
+    this.bucket = config.bucket;
+    this.client = new S3Client({
+      region: config.region,
+      maxAttempts: 3,
+      ...(config.endpoint ? { endpoint: config.endpoint, forcePathStyle: true } : {}),
+    });
+  }
+
+  async put(key: string, body: Buffer, contentType: string): Promise<void> {
+    await this.client.send(
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body, ContentType: contentType }),
+    );
+  }
+
+  signedUrl(key: string, ttlSeconds: number): Promise<string> {
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
+      expiresIn: ttlSeconds,
+    });
+  }
+
+  /** Called after the database no longer points at the file, so a failure is logged, not thrown. */
+  async delete(key: string): Promise<void> {
+    try {
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+    } catch (err) {
+      this.logger.error({ err, key }, 'Could not delete a stored file; it is now orphaned');
+    }
+  }
+}
