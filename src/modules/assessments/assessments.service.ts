@@ -155,8 +155,13 @@ export class AssessmentsService extends PrismaRepository {
     };
   }
 
+  /**
+   * Records an assessment to be written and its task. The caller queues the task once its own
+   * transaction has committed (`enqueueGeneration`). `userId` is null for the ones the portal
+   * makes by itself.
+   */
   @Transactional()
-  private async createGeneration(input: GenerateAssessmentDto, userId: string) {
+  async createGeneration(input: GenerateAssessmentDto, userId: string | null) {
     const assessmentId = newId();
     const taskId = newId();
     const now = this.clock.now();

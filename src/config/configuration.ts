@@ -81,6 +81,11 @@ export const assessmentConfig = registerAs('assessment', () => ({
   generator: process.env.ASSESSMENT_GENERATOR as 'claude' | 'fake',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? '',
   model: process.env.ASSESSMENT_AI_MODEL as string,
+  /** Reminder, expired and results emails to applicants. */
+  notices: {
+    enabled: process.env.ASSESSMENT_NOTICES_ENABLED === 'true',
+    reminderDays: Number(process.env.ASSESSMENT_REMINDER_DAYS),
+  },
   autogen: {
     enabled: process.env.ASSESSMENT_AUTOGEN_ENABLED === 'true',
     difficulty: process.env.ASSESSMENT_AUTOGEN_DIFFICULTY as string,

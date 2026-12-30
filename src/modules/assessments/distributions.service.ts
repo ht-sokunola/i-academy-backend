@@ -38,6 +38,22 @@ interface Progress {
   average: number | null;
 }
 
+/** What an applicant is told about the entry test waiting for them. */
+export interface EntryTest {
+  distributionId: string;
+  title: string;
+  availableFrom: Date | null;
+  availableUntil: Date | null;
+  timeLimitMinutes: number;
+  maxAttempts: number;
+  passingScore: number;
+  isProctored: boolean;
+  questionCount: number;
+}
+
+/** The variant of an assessment written as an entry test for applicants. */
+export const APPLICATION_VARIANT = 'application';
+
 const notFound = () => DomainError.notFound('Distribution not found');
 
 @Injectable()
@@ -89,8 +105,49 @@ export class DistributionsService extends PrismaRepository {
     return present(row, staff ? (await this.progress([id])).get(id) : undefined);
   }
 
+  /**
+   * The entry test an applicant on this cohort and track will be given: published, not past its
+   * closing time, and for their track (or for every track). One that is open now wins over one
+   * that opens later. Null when there is none.
+   */
+  async entryTestFor(cohortId: string, trackId: string | null): Promise<EntryTest | null> {
+    const now = this.clock.now();
+    const rows = await this.db.assessmentDistribution.findMany({
+      where: {
+        cohortId,
+        status: AssessmentDistributionStatus.ACTIVE,
+        targetType: AssessmentTargetType.GROUP,
+        OR: [{ trackId: null }, ...(trackId ? [{ trackId }] : [])],
+        AND: [{ OR: [{ availableUntil: null }, { availableUntil: { gt: now } }] }],
+        assessment: { variant: APPLICATION_VARIANT, status: AssessmentStatus.READY },
+      },
+      include: {
+        assessment: {
+          select: { estimatedDuration: true, _count: { select: { questions: true } } },
+        },
+      },
+      orderBy: [{ availableFrom: 'asc' }, { id: 'asc' }],
+    });
+    if (!rows.length) return null;
+    const opensAt = (row: (typeof rows)[number]) => row.availableFrom?.getTime() ?? 0;
+    const rank = (row: (typeof rows)[number]) =>
+      (opensAt(row) <= now.getTime() ? 0 : 2) + (trackId && row.trackId === trackId ? 0 : 1);
+    const [row] = [...rows].sort((a, b) => rank(a) - rank(b) || opensAt(a) - opensAt(b));
+    return {
+      distributionId: row.id,
+      title: row.title,
+      availableFrom: row.availableFrom,
+      availableUntil: row.availableUntil,
+      timeLimitMinutes: row.timeLimitMinutes ?? row.assessment.estimatedDuration,
+      maxAttempts: row.maxAttempts,
+      passingScore: row.passingScore,
+      isProctored: row.isProctored,
+      questionCount: row.assessment._count.questions,
+    };
+  }
+
   @Transactional()
-  async create(input: CreateDistributionDto, userId: string) {
+  async create(input: CreateDistributionDto, userId: string | null) {
     const targetType = input.target_type ?? AssessmentTargetType.GROUP;
     const from = new Date(input.available_from);
     const until = new Date(input.available_until);
@@ -200,7 +257,10 @@ export class DistributionsService extends PrismaRepository {
    */
   @Transactional()
   async publish(id: string) {
-    const row = await this.db.assessmentDistribution.findUnique({ where: { id } });
+    const row = await this.db.assessmentDistribution.findUnique({
+      where: { id },
+      include: { assessment: { select: { variant: true } } },
+    });
     if (!row) throw notFound();
     if (row.status === AssessmentDistributionStatus.CLOSED) {
       throw DomainError.conflict(ErrorCode.CONFLICT, 'A closed distribution cannot be published.');
@@ -213,7 +273,13 @@ export class DistributionsService extends PrismaRepository {
         where: { id },
         data: { status: AssessmentDistributionStatus.ACTIVE, publishedAt: now },
       });
-      if (row.targetType === AssessmentTargetType.GROUP && row.cohortId) {
+      // An entry test is for applicants, who are assigned as they start; the cohort's enrolled
+      // students are not handed it.
+      if (
+        row.targetType === AssessmentTargetType.GROUP &&
+        row.cohortId &&
+        row.assessment.variant !== APPLICATION_VARIANT
+      ) {
         assigned = await this.assignStudents(row, now);
       }
     }

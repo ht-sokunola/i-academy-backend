@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import type { Prisma } from '../../generated/prisma/client';
+import { TutorStatus } from '../../generated/prisma/enums';
 
 const accountInclude = {
   profile: true,
@@ -30,6 +31,14 @@ export class UserAccountRepository extends PrismaRepository {
 
   update(id: string, data: Prisma.UserUncheckedUpdateInput) {
     return this.db.user.update({ where: { id }, data });
+  }
+
+  /** An invited tutor who has chosen a password is no longer just invited. */
+  async markTutorJoined(userId: string): Promise<void> {
+    await this.db.tutor.updateMany({
+      where: { userId, status: TutorStatus.INVITED },
+      data: { status: TutorStatus.ACTIVE },
+    });
   }
 
   /** Adds one failed attempt atomically and returns the new count. */

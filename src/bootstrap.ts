@@ -27,7 +27,14 @@ export function buildOpenApi(app: INestApplication): OpenAPIObject {
 
 /** Shared by `main.ts` and the e2e tests so both run the exact same HTTP pipeline. */
 /** Routes that accept a base64 file in the JSON body. */
-const UPLOAD_ROUTES = /^\/api\/v1\/users\/[^/]+\/avatar$/;
+const UPLOAD_ROUTES = [
+  /^\/api\/v1\/users\/[^/]+\/avatar$/,
+  /^\/api\/v1\/applications\/upload-file$/,
+  /^\/api\/v1\/applications\/[^/]+\/(onboarding\/)?documents$/,
+  /^\/api\/v1\/(students|tutors)\/[^/]+\/(documents|id-card)$/,
+  /^\/api\/v1\/resources\/upload$/,
+  /^\/api\/v1\/email-templates\/send$/,
+];
 /** One 5 MB file as base64 (4 characters per 3 bytes) plus the other fields. */
 const UPLOAD_BODY_LIMIT = '7mb';
 

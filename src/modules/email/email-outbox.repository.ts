@@ -10,6 +10,7 @@ export class EmailOutboxRepository extends PrismaRepository {
     toEmail: string;
     subject: string;
     userId?: string | null;
+    messageId?: string | null;
     payloadEnc: string;
     queuedAt: Date;
   }) {
@@ -60,6 +61,28 @@ export class EmailOutboxRepository extends PrismaRepository {
       where: { id },
       data: { status: EmailOutboxStatus.QUEUED, lastError: error.slice(0, 500) },
     });
+  }
+
+  /**
+   * Counts one delivery against its bulk message. When the last one is in, the message is
+   * marked sent (or failed, if none got through). Returns whether that was the last.
+   */
+  async recordBulkResult(messageId: string, delivered: boolean, at: Date): Promise<boolean> {
+    const sent = delivered ? 1 : 0;
+    const rows = await this.db.$queryRaw<{ finished: boolean }[]>`
+      UPDATE "email_messages" SET
+        "success_count" = "success_count" + ${sent}::int,
+        "fail_count" = "fail_count" + ${1 - sent}::int,
+        "status" = CASE
+          WHEN "success_count" + "fail_count" + 1 < "total_recipients" THEN "status"
+          WHEN "success_count" + ${sent}::int > 0 THEN 'SENT'::"EmailMessageStatus"
+          ELSE 'FAILED'::"EmailMessageStatus" END,
+        "sent_at" = CASE
+          WHEN "success_count" + "fail_count" + 1 < "total_recipients" THEN "sent_at"
+          ELSE ${at} END
+      WHERE "id" = ${messageId}::uuid
+      RETURNING ("success_count" + "fail_count" >= "total_recipients") AS finished`;
+    return rows[0]?.finished ?? false;
   }
 
   /** Messages committed but never dispatched (process died between commit and enqueue). */

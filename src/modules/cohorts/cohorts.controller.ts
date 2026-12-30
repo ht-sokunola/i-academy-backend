@@ -1,0 +1,100 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { OptionalUser } from '../../common/decorators/optional-user.decorator';
+import { Public } from '../../common/decorators/public.decorator';
+import { ADMIN_ROLES, Roles, STAFF_ROLES } from '../../common/decorators/roles.decorator';
+import { paged } from '../../common/interceptors/response-envelope.interceptor';
+import { ParseId } from '../../common/pipes/parse-id.pipe';
+import type { AuthenticatedUser } from '../../common/types/authenticated-user';
+import {
+  CloseExpiredDto,
+  CohortDto,
+  CreateCohortDto,
+  ListCohortsQueryDto,
+  ListCohortStudentsQueryDto,
+  UpdateCohortDto,
+} from './cohorts.dto';
+import { CohortsService } from './cohorts.service';
+
+@ApiTags('cohorts')
+@ApiBearerAuth()
+@Roles(...ADMIN_ROLES)
+@Controller('cohorts')
+export class CohortsController {
+  constructor(private readonly cohorts: CohortsService) {}
+
+  @Roles(...STAFF_ROLES)
+  @Get()
+  @ApiOperation({ summary: 'List cohorts. Trainers and tutors see the ones they teach in.' })
+  @ApiOkResponse({ type: [CohortDto] })
+  async list(@Query() query: ListCohortsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    const result = await this.cohorts.list(query, user);
+    return paged(result.cohorts, result.pagination);
+  }
+
+  @Post()
+  @ApiOperation({ summary: 'Create a cohort. Activating it completes the cohort that was active.' })
+  @ApiCreatedResponse({ type: CohortDto })
+  create(@Body() dto: CreateCohortDto, @CurrentUser() user: AuthenticatedUser): Promise<CohortDto> {
+    return this.cohorts.create(dto, user);
+  }
+
+  @Post('close-expired-applications')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Stop applications for cohorts past their closing date now (it also runs by itself)',
+  })
+  @ApiOkResponse({ type: CloseExpiredDto })
+  async closeExpired(): Promise<CloseExpiredDto> {
+    return { closedCount: await this.cohorts.closeExpiredApplications() };
+  }
+
+  @Roles(...STAFF_ROLES)
+  @Get(':id/students')
+  @ApiOperation({ summary: 'The students of a cohort, for its staff' })
+  async students(
+    @Param('id', ParseId) id: string,
+    @Query() query: ListCohortStudentsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const result = await this.cohorts.listStudents(id, query, user);
+    return paged(result.students, result.pagination);
+  }
+
+  @Public()
+  @Get(':id')
+  @ApiOperation({
+    summary: 'One cohort. Without a staff sign-in: what an applicant needs, and no drafts.',
+  })
+  @ApiOkResponse({ type: CohortDto })
+  get(
+    @Param('id', ParseId) id: string,
+    @OptionalUser() user: AuthenticatedUser | null,
+  ): Promise<CohortDto> {
+    return this.cohorts.get(id, user);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Change a cohort' })
+  @ApiOkResponse({ type: CohortDto })
+  update(@Param('id', ParseId) id: string, @Body() dto: UpdateCohortDto): Promise<CohortDto> {
+    return this.cohorts.update(id, dto);
+  }
+}

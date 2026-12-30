@@ -11,12 +11,22 @@ import { CoreModule } from './core/core.module';
 import { HealthModule } from './core/health/health.module';
 import { AppThrottlerGuard } from './core/throttling/app-throttler.guard';
 import { ThrottlingModule } from './core/throttling/throttling.module';
+import { ApplicationFormsModule } from './modules/application-forms/application-forms.module';
 import { AssessmentsModule } from './modules/assessments/assessments.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { ApplicationsModule } from './modules/applications/applications.module';
+import { CohortsModule } from './modules/cohorts/cohorts.module';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard';
 import { RolePermissionsModule } from './modules/role-permissions/role-permissions.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { EmailTemplatesModule } from './modules/email-templates/email-templates.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { ReportsModule } from './modules/reports/reports.module';
+import { ResourcesModule } from './modules/resources/resources.module';
+import { StudentsModule } from './modules/students/students.module';
 import { TracksModule } from './modules/tracks/tracks.module';
+import { TutorsModule } from './modules/tutors/tutors.module';
 import { UsersModule } from './modules/users/users.module';
 
 /**
@@ -34,6 +44,16 @@ import { UsersModule } from './modules/users/users.module';
     UsersModule,
     RolePermissionsModule,
     TracksModule,
+    CohortsModule,
+    ApplicationFormsModule,
+    ApplicationsModule,
+    DashboardModule,
+    EmailTemplatesModule,
+    NotificationsModule,
+    ReportsModule,
+    ResourcesModule,
+    StudentsModule,
+    TutorsModule,
     AssessmentsModule,
   ],
   providers: [

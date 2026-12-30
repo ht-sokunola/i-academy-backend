@@ -154,3 +154,205 @@ back up and reason about.
 price, no need for an answer within a minute). Opus 5.6 requires 30-day data retention on the
 Anthropic account; an account on zero data retention must set `ASSESSMENT_AI_MODEL` to a model
 it is allowed to use.
+
+## 14. Entry tests for an active cohort are kept open by a repeatable check
+
+When a cohort becomes active, each of its tracks needs an entry test open to applicants. The
+old API did this with one long job per cohort that called the outside service and polled it.
+Here `AssessmentProvisioningService` looks at what exists for each track and does only the
+missing step: ask for an assessment, or, once it has questions, create the distribution and
+publish it. It holds no state of its own, so running it twice changes nothing.
+
+- **When it runs.** After a cohort is activated or the tracks of an active cohort change; as
+  soon as a generation it asked for finishes; and every ten minutes across all active cohorts,
+  which repairs anything the first two missed.
+- **One at a time per cohort.** A Postgres advisory lock stops two runs both deciding a track
+  has nothing and generating twice.
+- **What counts as covered.** An open distribution of an `application` assessment for the
+  cohort and that track (or for no track, which covers them all).
+- **It does not overtake a person.** If someone has a draft entry test for the track, it is
+  left for them to publish. This differs from the old job, which published any draft.
+- **It gives up for a day.** Three failed generations for one track within 24 hours stop
+  further attempts until the oldest is a day old, so a broken key cannot burn money in a loop.
+- **Settings.** `ASSESSMENT_AUTOGEN_*` carry the same defaults as the old API (20 multiple
+  choice questions, 30 minutes, pass mark 50, one attempt, proctored).
+  `ASSESSMENT_AUTOGEN_ENABLED=false` turns the whole thing off.
+- **Who an entry test is for.** Publishing one no longer assigns it to the cohort's enrolled
+  students; applicants are assigned as they start. Anyone may still start one they are
+  eligible for by its id, so a test made with the wrong variant is not locked away.
+
+Activation itself follows the old rule that one cohort is active at a time: activating one
+completes the others and stops their applications, now inside one transaction behind a lock.
+
+*Revisit:* if the academy runs several cohorts at once, drop the single-active rule in
+`CohortsService.completeOtherActiveCohorts`; nothing else depends on it.
+
+## 15. An applicant proves an application is theirs with its email; applying needs the emailed link
+
+The old API let anyone who knew an application's id read all of it (personal details, answers
+and links to identity documents), and "proved" the applicant on the other public routes with
+an email that the same public read had just handed over (audit finding B1.3). It also let
+anyone file an application under any email, with a `userId` of their choosing in `metadata`.
+
+- **Applying.** `POST /applications` takes the one-time token from the emailed application
+  link (`nonceToken`). The link says whose application it is and for which cohort and form, and
+  it is used up in the same transaction, so a double submit cannot make two applications. An
+  admin may apply for someone by email instead. `POST /applications/upload-file` needs a live
+  link too.
+- **Reading.** `GET /applications/:id` answers by who is asking: an admin gets everything; the
+  applicant, who sends the application's email in `X-Applicant-Email`, gets their own
+  application without the reviewers' notes; anyone else gets the status, cohort and track only.
+- **Acting.** Accepting or declining an offer, onboarding, uploading, removing a rejected
+  document and moving on after the entry test all need the application's email (body, query or
+  the header). A wrong email gets the same 404 as a wrong id. This is the rule the assessment
+  routes already use (decision 13). These routes are throttled per client.
+- **`metadata` is partly ours.** `userId`, `studentId` and the admission and onboarding
+  markers are written only by the service; a caller's values for them are dropped on create
+  and refused on update.
+- **File answers.** Only keys under `applications/form-uploads/` are accepted as a file answer
+  and turned into links, so an answer cannot point at someone else's document.
+
+*Not done:* a signed applicant token delivered only by email, which would mean an application
+id plus a known email is no longer enough. It changes the applicant's journey (the portal's
+"enter your application ID" page would send a link instead of opening the application), so it
+is a product decision.
+
+## 16. A student record opens to three kinds of people, checked per student
+
+*Context.* The old API guarded student routes by role alone. Any trainer could open any
+student, and a signed-in student could read or change any other student's record, including
+their own status, by putting a different id in the address.
+
+*Decision.* `StudentAccess` resolves the id (a student id or the student's user id, since the
+portal uses both) and names how the caller relates to that student:
+
+- **admin**: everything.
+- **teacher**: a trainer or tutor assigned to the student's track. They read the record,
+  enrolments, attendance and progress, and record attendance and progress. They do not get the
+  student's identity documents.
+- **self**: reads their own record, enrolments, attendance and progress; changes their own
+  emergency contacts; adds and removes their own documents; prints their ID card.
+
+Anyone with no relation gets 404, the same answer as a missing student, so ids cannot be
+probed. A relation that exists but is not enough for the action gets 403.
+
+*Also decided.* The ID card keeps the photo as it is sent. The old route removed the
+background with an on-server image model (`@imgly/background-removal-node`), which adds
+hundreds of megabytes to the image and seconds of CPU to a request. If the cut-out matters, it
+belongs in the browser or a worker job.
+
+*Not done.* A teacher is matched by track only, not by track and cohort, because a tutor is
+assigned to a track and nothing records which cohort they take.
+
+## 17. A bulk message is outbox emails with a count kept on the message
+
+*Context.* The old API sent an admin's message to a whole cohort inside the HTTP request, five
+at a time, and wrote the admin's HTML into the email unchanged. A large audience meant a
+request that ran for minutes, a crash part-way left no record of who had been reached, and
+anything typed into the body (or a recipient's name, through a placeholder) reached the email
+as markup.
+
+*Decision.*
+
+- `POST /email-templates/send` writes the `email_messages` row and one `email_outbox` row per
+  recipient in a single transaction, then hands them to the worker. `email_outbox.message_id`
+  (new, nullable) links each email to its message.
+- When the worker records an email as sent or failed, the same transaction adds one to the
+  message's `success_count` or `fail_count`. The update that takes the total to
+  `total_recipients` also sets `SENT` (or `FAILED` if none got through) and `sent_at`.
+- Attachments are stored once under `broadcasts/<messageId>/`, named in each email's encrypted
+  payload, read by the worker when it sends, and deleted when the last email is accounted for.
+  `ObjectStorage.get` exists for this.
+- The body goes through `safeEmailHtml`: escape everything, then let back in only
+  attribute-free formatting tags and `<a href="http(s)://…">`. It is an allow-list by
+  construction, since nothing else is ever un-escaped. Placeholder values are escaped as they
+  are filled in.
+
+*Consequences.* Retries, rate limiting and the sweeper come from the outbox for free. A message
+whose emails are still retrying stays `SENDING` until the last attempt of the last email.
+
+*Not done.* Rich formatting (images, tables, colours). If the academy needs it, the answer is
+a sanitiser library with an explicit allow-list, not raw HTML.
+
+## 18. Dashboards and reports are counted by the database, in the academy's time zone
+
+*Context.* The old dashboard and reports loaded whole cohorts of students, enrolments and
+progress rows into memory to count them, built two report queries by pasting ids into SQL
+text, and used the server's local time for "this week" and "this month". The super admin
+dashboard read request volumes from an audit log that recorded every request; the new audit
+log records changes only.
+
+*Decision.*
+
+- Every figure is a `COUNT`/`AVG`/`GROUP BY` in Postgres. Hand-written SQL uses
+  `Prisma.sql` parameters only; the two filters are validated as UUIDs before they get there.
+- One time zone, `EMAIL_TIMEZONE`, defines weeks (Monday to Sunday), months and hours.
+  `academy-time.ts` works out the boundaries; SQL groups with an explicit
+  `AT TIME ZONE`, because database sessions are pinned to UTC.
+- Reports are scoped by role in one place (`ReportsService.scope`): admins see anything,
+  trainers and tutors the tracks they teach, nobody else gets in.
+- The super admin's API figures describe changes made through the API. Request-level traffic
+  (reads, latency percentiles) belongs to the platform's metrics once deployment is chosen,
+  not to a database table.
+
+*Consequences.* The pages cost a fixed handful of queries whatever the academy's size. The
+super admin "requests" tiles show smaller numbers than before, since reads are not counted.
+
+*Not done.* Caching. The queries are indexed and small; add a short Redis cache only if the
+pages show up in slow-query logs.
+
+## 19. Assessment notices are a table with a unique key, written with the email
+
+*Context.* Three emails about an entry test are triggered by time or by marking, not by a
+request: a reminder before the window closes, a notice when it closed unsat, and the result.
+The old portal ran a daily sweep and stamped what it had sent into `Application.metadata`
+after sending, so a crash or two workers could send twice, and the stamp shared a JSON
+column with unrelated data.
+
+*Decision.*
+
+- `application_notices (application_id, kind)` is unique. A notice row and its outbox email
+  are inserted in one transaction (`createMany … skipDuplicates`); if the row already exists
+  nothing is queued. Two workers, or a retry, cannot send twice.
+- `AssessmentNoticesService.sweep` runs on the `applications` queue every five minutes. It
+  pages through applications by id, so a large cohort cannot starve the tail.
+- A result outranks everything: an applicant with a marked attempt is never reminded or told
+  the test expired. The result quoted is their best attempt.
+- "Expired" needs a test that existed and is now closed (by date or by an admin). A cohort
+  that never had a test sends nothing. A test closed early is described without a date.
+- The service lives in `applications` (it needs the mailer); `assessments` does not depend on
+  it, which keeps the two modules one-directional.
+
+*Consequences.* An applicant hears within five minutes rather than the next morning. Turning
+`ASSESSMENT_NOTICES_ENABLED` off stops all three at once; turning it back on sends whatever
+is still due, which can include an "expired" notice for a window that closed while it was off.
+
+*Not done.* Telling staff. These go to applicants only.
+
+## 20. Notifications are an in-app inbox, fanned out in one statement
+
+*Context.* The portal's notification screens called an outside service that pushed to
+browsers. The portal never registered a service worker or a push subscription, so nothing
+it "sent" reached anyone, and the student notifications page rendered mock data.
+
+*Decision.*
+
+- A notification is written by staff (`notifications`) and, when sent, copied into one row per
+  recipient (`notification_recipients`), which also holds that person's read time.
+- The fan-out is a single `INSERT … SELECT` over `users` inside the transaction that marks the
+  notification sent, under a row lock. Two clicks deliver once; the recipient count is the
+  statement's row count, not a second query that could disagree.
+- The audience is a SQL condition built in one place: named people, else a cohort's students,
+  else everyone. For a trainer or tutor it is always intersected with students on tracks they
+  teach. Only active accounts, never the sender.
+- Links must be an https address or a path inside the portal; titles and messages are stored
+  as plain text.
+- The outside service's request and response fields are kept so the existing screens work.
+
+*Consequences.* Delivery cannot partly fail, so the "failed" figure is always 0. Deleting a
+notification removes it from every inbox.
+
+*Not done.* Browser push, email or SMS copies, scheduling, and automatic notifications for
+events such as a new resource. Preferences are stored so those channels can honour them when
+they exist. An inbox row is small, but a very large academy would want old rows pruned.
+

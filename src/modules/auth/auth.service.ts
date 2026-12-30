@@ -190,6 +190,7 @@ export class AuthService {
       lockedAt: null,
       ...(user.status === UserStatus.LOCKED ? { status: UserStatus.ACTIVE } : {}),
     });
+    await this.users.markTutorJoined(userId);
     await this.sessions.revokeAllForUser(userId, 'password_reset');
   }
 

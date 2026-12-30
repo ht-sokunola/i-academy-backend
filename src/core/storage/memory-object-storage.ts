@@ -9,6 +9,11 @@ export class MemoryObjectStorage extends ObjectStorage {
     return Promise.resolve();
   }
 
+  get(key: string): Promise<Buffer> {
+    const file = this.files.get(key);
+    return file ? Promise.resolve(file.body) : Promise.reject(new Error(`No such file: ${key}`));
+  }
+
   signedUrl(key: string, ttlSeconds: number): Promise<string> {
     return Promise.resolve(`memory://files/${key}?expiresIn=${ttlSeconds}`);
   }

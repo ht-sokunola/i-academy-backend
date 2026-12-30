@@ -10,6 +10,9 @@ export const RESOURCE_URL_TTL_SECONDS = 12 * 60 * 60;
 export abstract class ObjectStorage {
   abstract put(key: string, body: Buffer, contentType: string): Promise<void>;
 
+  /** The file's contents, for the few things the service reads itself (email attachments). */
+  abstract get(key: string): Promise<Buffer>;
+
   /** A time-limited link to read the file. */
   abstract signedUrl(key: string, ttlSeconds: number): Promise<string>;
 

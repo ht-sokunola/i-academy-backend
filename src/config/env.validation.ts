@@ -120,6 +120,8 @@ export const envValidationSchema = Joi.object({
   ASSESSMENT_AI_MODEL: Joi.string().default('claude-opus-5-6'),
 
   // The entry test made automatically for each track of a cohort that becomes active.
+  ASSESSMENT_NOTICES_ENABLED: Joi.boolean().default(true),
+  ASSESSMENT_REMINDER_DAYS: Joi.number().integer().min(1).max(30).default(3),
   ASSESSMENT_AUTOGEN_ENABLED: Joi.boolean().default(true),
   ASSESSMENT_AUTOGEN_DIFFICULTY: Joi.string()
     .valid('beginner', 'intermediate', 'advanced')

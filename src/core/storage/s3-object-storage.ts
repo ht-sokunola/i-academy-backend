@@ -31,6 +31,12 @@ export class S3ObjectStorage extends ObjectStorage {
     );
   }
 
+  async get(key: string): Promise<Buffer> {
+    const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    if (!object.Body) throw new Error(`Stored file has no content: ${key}`);
+    return Buffer.from(await object.Body.transformToByteArray());
+  }
+
   signedUrl(key: string, ttlSeconds: number): Promise<string> {
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
       expiresIn: ttlSeconds,

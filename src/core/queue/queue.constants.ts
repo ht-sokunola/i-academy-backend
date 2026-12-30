@@ -14,3 +14,6 @@ export const JOB_PROVISION_SWEEP = 'provision-sweep';
 
 export const COHORTS_QUEUE = 'cohorts';
 export const JOB_CLOSE_EXPIRED_APPLICATIONS = 'close-expired-applications';
+
+export const APPLICATIONS_QUEUE = 'applications';
+export const JOB_ASSESSMENT_NOTICES = 'assessment-notices';

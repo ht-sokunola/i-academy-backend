@@ -36,6 +36,9 @@ model User {
   sessions               AuthSession[]
   assessmentsCreated     Assessment[]
   assessmentAssignments  AssessmentAssignment[]
+  notificationsCreated   Notification[]
+  notificationsReceived  NotificationRecipient[]
+  notificationPreference NotificationPreference?
 
   @@map("users")
 }
@@ -82,6 +85,7 @@ model Application {
   track                 Track?                 @relation(fields: [trackId], references: [id])
   reviewer              User?                  @relation("ApplicationReviewer", fields: [reviewerId], references: [id])
   assessmentAssignments AssessmentAssignment[]
+  notices               ApplicationNotice[]
 
   @@index([status])
   @@index([cohortId])
@@ -404,6 +408,7 @@ model Cohort {
   applicationNonceTokens  ApplicationNonceToken[]
   assessments             Assessment[]
   assessmentDistributions AssessmentDistribution[]
+  notifications           Notification[]
 
   @@index([status])
   @@index([applicationFormId])
@@ -609,6 +614,7 @@ model EmailMessage {
   createdAt       DateTime           @default(now()) @map("created_at")
   template        EmailTemplate?     @relation("EmailMessageTemplate", fields: [templateId], references: [id])
   sentBy          User               @relation("EmailMessageSender", fields: [sentById], references: [id])
+  deliveries      EmailOutbox[]
 
   @@index([templateId])
   @@index([sentById])
@@ -701,9 +707,13 @@ model EmailOutbox {
   queuedAt          DateTime          @default(now()) @map("queued_at")
   sentAt            DateTime?         @map("sent_at")
   updatedAt         DateTime          @updatedAt @map("updated_at")
+  /// Set when this email is one of an admin's bulk message (`email_messages`).
+  messageId         String?           @map("message_id") @db.Uuid
+  message           EmailMessage?     @relation(fields: [messageId], references: [id], onDelete: SetNull)
 
   @@index([status, queuedAt])
   @@index([userId, queuedAt])
+  @@index([messageId])
   @@map("email_outbox")
 }
 
@@ -959,4 +969,82 @@ model AssessmentTask {
 
   @@index([assessmentId])
   @@map("assessment_tasks")
+}
+
+/// An email an application is owed once, however often the worker looks: the row is the
+/// proof it was queued.
+model ApplicationNotice {
+  id            String                @id @db.Uuid
+  applicationId String                @map("application_id") @db.Uuid
+  kind          ApplicationNoticeKind
+  sentAt        DateTime              @map("sent_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@unique([applicationId, kind])
+  @@map("application_notices")
+}
+
+enum ApplicationNoticeKind {
+  ASSESSMENT_REMINDER
+  ASSESSMENT_EXPIRED
+  ASSESSMENT_GRADED
+}
+
+/// A message staff write for people to read inside the portal. Sending it copies it into
+/// each recipient's inbox (`notification_recipients`).
+model Notification {
+  id              String    @id @db.Uuid
+  title           String    @db.VarChar(200)
+  message         String    @db.VarChar(2000)
+  type            String    @db.VarChar(20)
+  priority        String    @db.VarChar(10)
+  /// Who it is for: everyone the sender may reach, one cohort's students, or named people.
+  targetAll       Boolean   @default(false) @map("target_all")
+  cohortId        String?   @map("cohort_id") @db.Uuid
+  targetUserIds   String[]  @map("target_user_ids") @db.Uuid
+  actionUrl       String?   @map("action_url") @db.VarChar(500)
+  iconUrl         String?   @map("icon_url") @db.VarChar(500)
+  imageUrl        String?   @map("image_url") @db.VarChar(500)
+  expiresAt       DateTime? @map("expires_at")
+  totalRecipients Int       @default(0) @map("total_recipients")
+  createdById     String?   @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @map("created_at")
+  sentAt          DateTime? @map("sent_at")
+
+  cohort     Cohort?                 @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  createdBy  User?                   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  recipients NotificationRecipient[]
+
+  @@index([createdById, createdAt])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model NotificationRecipient {
+  notificationId String    @map("notification_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  deliveredAt    DateTime  @map("delivered_at")
+  readAt         DateTime? @map("read_at")
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([notificationId, userId])
+  @@index([userId, deliveredAt])
+  @@map("notification_recipients")
+}
+
+/// How a person wants to be reached. Stored for every channel; only the in-app inbox exists.
+model NotificationPreference {
+  userId             String   @id @map("user_id") @db.Uuid
+  emailNotifications Boolean  @default(true) @map("email_notifications")
+  smsNotifications   Boolean  @default(false) @map("sms_notifications")
+  pushNotifications  Boolean  @default(true) @map("push_notifications")
+  weeklyReports      Boolean  @default(true) @map("weekly_reports")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
 }

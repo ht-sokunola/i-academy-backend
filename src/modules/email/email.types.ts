@@ -31,6 +31,14 @@ export interface EmailPayload {
   data: Record<string, string>;
   /** Values that are already safe HTML written by this service (never user input). */
   html?: Record<string, string>;
+  /** Files in private storage to attach when the email is sent. */
+  attachments?: StoredAttachment[];
+}
+
+export interface StoredAttachment {
+  key: string;
+  filename: string;
+  contentType: string;
 }
 
 export interface RenderedEmail {

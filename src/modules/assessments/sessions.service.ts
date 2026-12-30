@@ -22,7 +22,7 @@ import {
   AssessmentTaskStatus,
 } from '../../generated/prisma/enums';
 import { listOf, type MyAssignmentsQueryDto, type StartSessionDto } from './assessments.dto';
-import { DistributionsService } from './distributions.service';
+import { APPLICATION_VARIANT, DistributionsService } from './distributions.service';
 import {
   type AnswerMap,
   integrityScore,
@@ -589,6 +589,7 @@ export class SessionsService extends PrismaRepository {
         targetType: AssessmentTargetType.GROUP,
         cohortId: student.cohortId,
         OR: [{ trackId: null }, ...(student.trackId ? [{ trackId: student.trackId }] : [])],
+        assessment: { variant: { not: APPLICATION_VARIANT } },
         assignments: { none: { userId } },
       },
       select: { id: true, assessmentId: true, cohortId: true, trackId: true },

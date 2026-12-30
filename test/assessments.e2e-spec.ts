@@ -80,7 +80,7 @@ describe('Assessments', () => {
     num_questions: 4,
     candidate_level: 'string',
     focus_areas: ['string'],
-    variant: 'application',
+    variant: 'track',
     ...overrides,
   });
 
@@ -159,7 +159,7 @@ describe('Assessments', () => {
         assessment_id: assessmentId,
         status: 'READY',
         course_type: 'cybersecurity',
-        variant: 'application',
+        variant: 'track',
         total_questions: 4,
         num_questions: 4,
         // The create form's "string" placeholders are not kept.
@@ -325,6 +325,24 @@ describe('Assessments', () => {
         .send({ distribution_id: id });
       expect(start.status).toBe(409);
       expect(start.body.code).toBe('ASSESSMENT_UNAVAILABLE');
+    });
+
+    it('does not hand an entry test to the students already in the cohort', async () => {
+      const assessmentId = await generated({ variant: 'application' });
+      const learner = await student();
+      const created = await api()
+        .post('/api/v1/assessments/distributions')
+        .set(as(admin))
+        .send(distributionBody(assessmentId))
+        .expect(201);
+      const publish = await api()
+        .post(`/api/v1/assessments/distributions/${created.body.data.distribution_id}/publish`)
+        .set(as(admin))
+        .expect(200);
+      const task = await api().get(`/api/v1/assessments/task/${publish.body.data.task_id}`);
+      expect(task.body.data.result.assignments_created).toBe(0);
+      const mine = await api().get('/api/v1/assessments/my-assignments').set(as(learner));
+      expect(mine.body.data.assignments).toEqual([]);
     });
 
     it('rejects a window that ends before it starts and a track outside the cohort', async () => {
@@ -504,7 +522,7 @@ describe('Assessments', () => {
 
   describe('an applicant taking an assessment', () => {
     it('proves who they are once, then holds the session, and the application moves on', async () => {
-      const assessmentId = await generated();
+      const assessmentId = await generated({ variant: 'application' });
       const distributionId = await published(assessmentId);
       const applicant = await application();
       const identity = { application_id: applicant.id, applicant_email: 'Ada@Example.com' };
@@ -565,7 +583,7 @@ describe('Assessments', () => {
     });
 
     it('is only for applications at the assessment stage, in the right cohort', async () => {
-      const assessmentId = await generated();
+      const assessmentId = await generated({ variant: 'application' });
       const distributionId = await published(assessmentId);
       const early = await application(ApplicationStatus.PENDING);
       const notYet = await api().post('/api/v1/assessments/sessions/start').send({
@@ -678,7 +696,7 @@ describe('Assessments', () => {
 
   describe('proctoring and scores', () => {
     it('records events from the taker and summarises them for staff', async () => {
-      const assessmentId = await generated();
+      const assessmentId = await generated({ variant: 'application' });
       const distributionId = await published(assessmentId);
       const applicant = await application();
       const start = await api().post('/api/v1/assessments/sessions/start').send({

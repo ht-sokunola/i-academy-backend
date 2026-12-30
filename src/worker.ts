@@ -13,7 +13,9 @@ async function bootstrap(): Promise<void> {
     process.exit(1);
   });
   await app.init();
-  logger.log('Worker started (email dispatch, outbox sweeper, assessment generation and expiry)');
+  logger.log(
+    'Worker started (email, assessment generation and expiry, entry tests, application deadlines, assessment notices)',
+  );
 }
 
 void bootstrap();
