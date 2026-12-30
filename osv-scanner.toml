@@ -1,0 +1,7 @@
+# Accepted exceptions for OSV-Scanner. Every entry needs a recorded decision and an expiry.
+
+[[IgnoredVulns]]
+id = "GHSA-r9w7-75q6-r884"
+# Review date: the scan fails again after this, forcing a fresh decision.
+ignoreUntil = 2027-03-31
+reason = "cron-parser 4.9.0 is pinned by BullMQ 5. We never parse a cron expression (the one repeating job uses a fixed `every` interval), so the flaw is not reachable. Fix is BullMQ 6. See docs/architecture/decisions.md, decision 10."

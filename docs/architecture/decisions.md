@@ -86,6 +86,8 @@ response is sent: who, route, status, duration. Never bodies.
 BullMQ 5 pins `cron-parser` 4.9.0, which has a moderate advisory (a crafted cron expression
 uses unbounded memory). This service schedules its one repeating job with a fixed interval
 (`every: 60_000`) and never parses a cron expression, let alone one from a user, so the flaw is
-not reachable. The fix is BullMQ 6; the advisory is ignored in `pnpm audit` until that upgrade.
+not reachable. The fix is BullMQ 6; the advisory is ignored in `pnpm audit` and in
+`osv-scanner.toml` until that upgrade. The OSV-Scanner exception expires on 2027-03-31, so the
+scan fails again then and forces a fresh look.
 
 *Revisit:* when moving to BullMQ 6, or before adding any schedule a user can type.
