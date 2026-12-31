@@ -131,7 +131,14 @@ export class ApplicationsService extends PrismaRepository {
           }
         : {}),
     };
-    const [rows, total] = await Promise.all([
+    // Counts cover the whole cohort, track and form, so the tiles do not move with the page,
+    // the search or the status filter.
+    const scope: Prisma.ApplicationWhereInput = {
+      ...(query.cohortId ? { cohortId: query.cohortId } : {}),
+      ...(query.trackId ? { trackId: query.trackId } : {}),
+      ...(query.applicationFormId ? { applicationFormId: query.applicationFormId } : {}),
+    };
+    const [rows, total, counts] = await Promise.all([
       this.db.application.findMany({
         where,
         include: applicationInclude,
@@ -140,12 +147,14 @@ export class ApplicationsService extends PrismaRepository {
         take: query.limit,
       }),
       this.db.application.count({ where }),
+      this.db.application.groupBy({ by: ['status'], where: scope, _count: { _all: true } }),
     ]);
     return {
       applications: await Promise.all(
         rows.map((row) => this.store.present(row, 'staff', { list: true })),
       ),
       pagination: pagination(query, total),
+      stats: Object.fromEntries(counts.map((row) => [row.status, row._count._all])),
     };
   }
 

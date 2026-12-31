@@ -1,17 +1,16 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { createPublicKey, type JsonWebKey } from 'node:crypto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthConfig } from '../../config';
+import { JwksKeys } from './jwks-keys';
 
 const GOOGLE_CERTS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 const GOOGLE_ISSUERS: [string, ...string[]] = [
   'https://accounts.google.com',
   'accounts.google.com',
 ];
-const KEY_CACHE_MS = 60 * 60_000;
 
 /** Port so tests can replace Google with a stub. */
 export abstract class GoogleIdTokenVerifier {
@@ -27,8 +26,7 @@ export abstract class GoogleIdTokenVerifier {
 export class GoogleJwksIdTokenVerifier extends GoogleIdTokenVerifier {
   private readonly logger = new Logger(GoogleJwksIdTokenVerifier.name);
   private readonly clientId: string;
-  private keys = new Map<string, string>();
-  private keysFetchedAt = 0;
+  private readonly keys = new JwksKeys(GOOGLE_CERTS_URL, 'Google');
 
   constructor(
     private readonly jwt: JwtService,
@@ -48,7 +46,7 @@ export class GoogleJwksIdTokenVerifier extends GoogleIdTokenVerifier {
     }
     let claims: { email?: unknown; email_verified?: unknown };
     try {
-      const publicKey = await this.keyFor(readKid(idToken));
+      const publicKey = await this.keys.keyFor(idToken);
       claims = await this.jwt.verifyAsync(idToken, {
         publicKey,
         algorithms: ['RS256'],
@@ -63,35 +61,5 @@ export class GoogleJwksIdTokenVerifier extends GoogleIdTokenVerifier {
       throw DomainError.unauthenticated('Your Google account email is not verified.');
     }
     return claims.email;
-  }
-
-  private async keyFor(kid: string | undefined): Promise<string> {
-    if (!kid) throw new Error('Token has no key id');
-    if (!this.keys.has(kid) || Date.now() - this.keysFetchedAt > KEY_CACHE_MS) {
-      const res = await fetch(GOOGLE_CERTS_URL, { signal: AbortSignal.timeout(5_000) });
-      if (!res.ok) throw new Error(`Google certs HTTP ${res.status}`);
-      const body = (await res.json()) as { keys: (JsonWebKey & { kid: string })[] };
-      this.keys = new Map(
-        body.keys.map((jwk) => [
-          jwk.kid,
-          createPublicKey({ key: jwk, format: 'jwk' }).export({ format: 'pem', type: 'spki' }),
-        ]),
-      ) as Map<string, string>;
-      this.keysFetchedAt = Date.now();
-    }
-    const key = this.keys.get(kid);
-    if (!key) throw new Error('Unknown Google key id');
-    return key;
-  }
-}
-
-function readKid(rawJwt: string): string | undefined {
-  try {
-    const header = JSON.parse(Buffer.from(rawJwt.split('.')[0], 'base64url').toString('utf8')) as {
-      kid?: unknown;
-    };
-    return typeof header.kid === 'string' ? header.kid : undefined;
-  } catch {
-    return undefined;
   }
 }

@@ -25,6 +25,8 @@ import { UsersRepository, UserWithProfile } from './users.repository';
 
 /** Stored when an account has no password yet; it can never verify. */
 const NO_PASSWORD = '!no-password';
+/** Roles that teach, and so need a tutor profile. */
+const TEACHING_ROLES = new Set<Role>([Role.TUTOR, Role.TRAINER]);
 
 const userNotFound = () => DomainError.notFound('User not found');
 
@@ -206,6 +208,7 @@ export class UsersService {
           }
         : undefined,
     );
+    if (TEACHING_ROLES.has(input.role)) await this.users.ensureTutorProfile(user.id);
     // Students get their account through an application, not an invitation.
     const emailId = input.role === Role.STUDENT ? null : await this.invite(user);
     return { user, emailId };
@@ -228,6 +231,7 @@ export class UsersService {
     endSessionsReason: string | null,
   ): Promise<UserWithProfile> {
     const user = await this.users.update(id, data, profile);
+    if (TEACHING_ROLES.has(user.role)) await this.users.ensureTutorProfile(id);
     if (endSessionsReason) await this.sessions.revokeAllForUser(id, endSessionsReason);
     return user;
   }

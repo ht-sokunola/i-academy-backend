@@ -18,6 +18,7 @@ import { PasswordTokenService } from '../identity/password-token.service';
 import { IssuedSession, SessionService } from '../identity/session.service';
 import { UserAccount, UserAccountRepository } from '../identity/user-account.repository';
 import { GoogleIdTokenVerifier } from './google-id-token.verifier';
+import { MicrosoftIdTokenVerifier } from './microsoft-id-token.verifier';
 import type { AccessTokenClaims } from './jwt-payload';
 
 export interface ClientMeta {
@@ -64,6 +65,7 @@ export class AuthService {
     private readonly mailer: AccountMailer,
     private readonly jwt: JwtService,
     private readonly google: GoogleIdTokenVerifier,
+    private readonly microsoft: MicrosoftIdTokenVerifier,
     private readonly rateLimiter: RateLimiterService,
     @Inject(CLOCK) private readonly clock: Clock,
     config: ConfigService,
@@ -113,10 +115,28 @@ export class AuthService {
 
   async googleLogin(idToken: string, meta: ClientMeta): Promise<LoginResult> {
     const email = await this.google.verify(idToken);
-    const user = await this.users.findByEmail(email);
+    return this.federatedLogin([email], 'Google', meta);
+  }
+
+  async microsoftLogin(idToken: string, meta: ClientMeta): Promise<LoginResult> {
+    const emails = await this.microsoft.verify(idToken);
+    return this.federatedLogin(emails, 'Microsoft', meta);
+  }
+
+  /** Signs in the existing account behind an address the identity provider vouched for. */
+  private async federatedLogin(
+    emails: string[],
+    provider: 'Google' | 'Microsoft',
+    meta: ClientMeta,
+  ): Promise<LoginResult> {
+    let user: Awaited<ReturnType<UserAccountRepository['findByEmail']>> = null;
+    for (const email of emails) {
+      user = await this.users.findByEmail(email);
+      if (user) break;
+    }
     if (!user) {
       throw DomainError.notFound(
-        'No account found for this Google email. Please contact your administrator.',
+        `No account found for this ${provider} email. Please contact your administrator.`,
       );
     }
     if (user.status === UserStatus.LOCKED) throw accountLocked();

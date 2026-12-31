@@ -3,34 +3,35 @@
 What the old API exposed and where each part stands here. "Routes" is the count in the old
 module. Update the status as modules land.
 
-| Old module | Base path | Routes | Status |
-| --- | --- | --- | --- |
-| auth | `/api/v1/auth` | 10 | **Ported** |
-| users | `/api/v1/users` | 12 | **Ported** |
-| role-permissions | `/api/v1/role-permissions` | 3 | **Ported** |
-| audit-logs | `/api/v1/audit-logs` | 1 | **Ported** |
-| tracks | `/api/v1/tracks` | 6 | **Ported** |
-| cohorts | `/api/v1/cohorts` | 6 | **Ported** |
-| application-forms | `/api/v1/application-forms` | 5 | **Ported** |
-| applications | `/api/v1/applications` | 18 | **Ported** |
-| students | `/api/v1/students` | 17 | Ported |
-| tutors | `/api/v1/tutors` | 7 | Ported |
-| resources | `/api/v1/resources` | 6 | Ported |
-| email-templates | `/api/v1/email-templates` | 7 | Ported |
-| dashboard | `/api/v1/dashboard` | 4 | Ported |
-| reports | `/api/v1/reports` | 1 | Ported |
-| api-keys | `/api/v1/api-keys` | 1 | **Not ported**: see below |
-| docs | `/api/v1/docs` | 2 | Replaced by Swagger at `/api/docs` |
+| Old module        | Base path                   | Routes | Status                             |
+| ----------------- | --------------------------- | ------ | ---------------------------------- |
+| auth              | `/api/v1/auth`              | 10     | **Ported**                         |
+| users             | `/api/v1/users`             | 12     | **Ported**                         |
+| role-permissions  | `/api/v1/role-permissions`  | 3      | **Ported**                         |
+| audit-logs        | `/api/v1/audit-logs`        | 1      | **Ported**                         |
+| tracks            | `/api/v1/tracks`            | 6      | **Ported**                         |
+| cohorts           | `/api/v1/cohorts`           | 6      | **Ported**                         |
+| application-forms | `/api/v1/application-forms` | 5      | **Ported**                         |
+| applications      | `/api/v1/applications`      | 18     | **Ported**                         |
+| students          | `/api/v1/students`          | 17     | Ported                             |
+| tutors            | `/api/v1/tutors`            | 7      | Ported                             |
+| resources         | `/api/v1/resources`         | 6      | Ported                             |
+| email-templates   | `/api/v1/email-templates`   | 7      | Ported                             |
+| dashboard         | `/api/v1/dashboard`         | 4      | Ported                             |
+| reports           | `/api/v1/reports`           | 1      | Ported                             |
+| api-keys          | `/api/v1/api-keys`          | 1      | **Not ported**: see below          |
+| docs              | `/api/v1/docs`              | 2      | Replaced by Swagger at `/api/docs` |
 
 Next.js routes that move here too:
 
-| Next.js route | What it does | Status |
-| --- | --- | --- |
-| `/api/proxy` | Relays browser calls to the API | Goes away at frontend cutover |
-| `/api/external` (assessments) | Relayed the assessment routes to an outside service | **Rebuilt here**: see below |
-| `/api/external` (meetings, notifications, documents) | Relayed to the same outside service | To do (to be rebuilt here) |
-| `/api/ocr` | Document text extraction | To do |
-| `/api/storage/download` | File downloads | Replaced: every file the API lists comes with a signed link |
+| Next.js route                             | What it does                                        | Status                                                            |
+| ----------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------- |
+| `/api/proxy`                              | Relays browser calls to the API                     | Goes away at frontend cutover                                     |
+| `/api/external` (assessments)             | Relayed the assessment routes to an outside service | **Rebuilt here**: see below                                       |
+| `/api/external` (meetings, notifications) | Relayed to the same outside service                 | Rebuilt here: `/notifications`, `/meetings` (decisions 20 and 22) |
+| `/api/external` (document verification)   | Relayed to the same outside service                 | Rebuilt here: `/verification` (decision 23)                       |
+| `/api/ocr`                                | Document text extraction                            | No screen calls it. Reading is done by `/verification`            |
+| `/api/storage/download`                   | File downloads                                      | Replaced: every file the API lists comes with a signed link       |
 
 ## Assessments: rebuilt in this service
 
@@ -39,19 +40,19 @@ the design: its routes now live under `/api/v1/assessments`, with the same paths
 snake_case fields and the same list shape (`{ <items>, total, page, page_size, total_pages,
 has_next, has_previous }`) that the screens' hooks and types already use. See decision 13.
 
-| Route | Who | Notes |
-| --- | --- | --- |
-| `GET /assessments` | Staff | Filters as before. The list no longer carries questions. |
-| `POST /assessments/generate` | Staff | 202 with a `task_id`; the worker writes the questions. |
-| `GET /assessments/task/:taskId` | Anyone | `PENDING`, `PROCESSING`, `COMPLETED` or `FAILED`. |
-| `GET /assessments/:id` | Anyone | Questions and answers for staff only. |
-| `GET /assessments/:id/scores`, `GET /assessments/scores/all`, `GET /assessments/score/:assessmentId` | Staff | |
-| `GET /assessments/distributions`, `GET /assessments/distributions/:id` | Anyone | Without a staff sign-in: open ones only, and the list needs `cohortId`. |
-| `POST /assessments/distributions`, `PUT …/:id`, `POST …/:id/publish`, `POST …/:id/close`, `GET …/:id/assignments` | Staff | |
-| `POST /assessments/sessions/start` | Anyone | Applicants send `application_id` and `applicant_email`. |
+| Route                                                                                                                      | Who       | Notes                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------- |
+| `GET /assessments`                                                                                                         | Staff     | Filters as before. The list no longer carries questions.                                  |
+| `POST /assessments/generate`                                                                                               | Staff     | 202 with a `task_id`; the worker writes the questions.                                    |
+| `GET /assessments/task/:taskId`                                                                                            | Anyone    | `PENDING`, `PROCESSING`, `COMPLETED` or `FAILED`.                                         |
+| `GET /assessments/:id`                                                                                                     | Anyone    | Questions and answers for staff only.                                                     |
+| `GET /assessments/:id/scores`, `GET /assessments/scores/all`, `GET /assessments/score/:assessmentId`                       | Staff     |                                                                                           |
+| `GET /assessments/distributions`, `GET /assessments/distributions/:id`                                                     | Anyone    | Without a staff sign-in: open ones only, and the list needs `cohortId`.                   |
+| `POST /assessments/distributions`, `PUT …/:id`, `POST …/:id/publish`, `POST …/:id/close`, `GET …/:id/assignments`          | Staff     |                                                                                           |
+| `POST /assessments/sessions/start`                                                                                         | Anyone    | Applicants send `application_id` and `applicant_email`.                                   |
 | `PUT /assessments/sessions/:id/answers`, `POST …/:id/submit`, `GET …/:id`, `POST …/:id/events`, `POST /assessments/submit` | The taker | A signed-in taker's session answers only to them; an applicant's to whoever holds its id. |
-| `GET /assessments/sessions/:id/events`, `GET …/:id/summary` | Staff | |
-| `GET /assessments/my-assignments` | Signed in | |
+| `GET /assessments/sessions/:id/events`, `GET …/:id/summary`                                                                | Staff     |                                                                                           |
+| `GET /assessments/my-assignments`                                                                                          | Signed in |                                                                                           |
 
 What the frontend has to change at cutover:
 
@@ -76,6 +77,47 @@ What the frontend has to change at cutover:
 Entry tests for an active cohort are made here too (decision 14); the old API did this through
 the outside service. The "your assessment is ready" email goes out when an application is moved
 to `ASSESSMENT_SCHEDULED`. Not built yet: the reminder, expired and graded emails.
+
+## Meetings: rebuilt in this service
+
+All under `/api/v1/meetings`. Admin means admin or super admin; staff adds trainers and tutors.
+
+| Route                                                | Who                                                        | Notes                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /provider`                                      | Admin                                                      | Active provider and, per provider, which fields are saved. Secrets are never returned                                                                                                                                                                                               |
+| `PUT /provider`                                      | Admin                                                      | Choose `zoom`, `google_meet` or `teams` and save its credentials; checked with the provider before saving                                                                                                                                                                           |
+| `POST /provider/test`                                | Admin                                                      | Re-checks the saved credentials of the active provider                                                                                                                                                                                                                              |
+| `GET /`, `GET /cohort/:cohortId`                     | Signed in                                                  | `skip`, `limit`, `search`, `status`. Admins see all; trainers and tutors their tracks; students only meetings they are invited to                                                                                                                                                   |
+| `GET /me`, `GET /upcoming`                           | Signed in                                                  | Meetings the caller organises or is invited to                                                                                                                                                                                                                                      |
+| `POST /`, `POST /adhoc`                              | Staff                                                      | Creates the call on the active provider. 422 `MEETING_PROVIDER_NOT_SET` when none is chosen. Participants are emailed                                                                                                                                                               |
+| `GET /:id`                                           | Invited or staff                                           | The host link and the participant list are for the organiser and admins                                                                                                                                                                                                             |
+| `PUT /:id`                                           | Organiser or admin                                         | Title, description, and `start_time`, `end_time`, `timezone` to reschedule: the call is moved on the provider it was made on first, and a refusal (422 `MEETING_PROVIDER_FAILED`) saves nothing. 422 `MEETING_CANCELLED` once cancelled; 400 once started. Participants are emailed |
+| `DELETE /:id`                                        | Organiser or admin                                         | Cancels on the provider, once. Optional `?reason=` (500 characters) is saved and goes in the cancellation email                                                                                                                                                                     |
+| `GET                                                 | POST /:id/participants`, `DELETE /:id/participants/:email` | Organiser or admin                                                                                                                                                                                                                                                                  |                    |
+| `GET /:id/attendance`, `GET /:id/attendance/summary` | Staff                                                      |                                                                                                                                                                                                                                                                                     |
+| `PUT /:id/attendance/:email`                         | Organiser or admin                                         | Manual mark                                                                                                                                                                                                                                                                         |
+| `POST /:id/attendance/sync`                          | Organiser or admin                                         | Pulls join and leave times from Zoom or Teams, matches them to invitees by email, then re-judges. 422 `SERVICE_UNAVAILABLE` with the reason when the provider has no report yet, lacks the permission, or is Google Meet                                                            |
+| `GET                                                 | PUT /attendance-settings`                                  | Staff to read, admin to change                                                                                                                                                                                                                                                      | Global thresholds  |
+| `GET                                                 | PUT                                                        | DELETE /attendance-settings/:id`, `POST /attendance-recompute/:id`                                                                                                                                                                                                                  | Organiser or admin | Per-meeting thresholds |
+
+## Document verification: rebuilt in this service
+
+All under `/api/v1/verification` (decision 23). Nothing is public. Admin means admin or super
+admin; trainers and tutors have no access, as on `GET /students/:id/documents/verification`.
+`:fileId` is the id of an application document or a student document.
+
+| Route                   | Who                 | Notes                                                                                                                                                                                                                                    |
+| ----------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                 | Admin, or a student | `page`, `page_size`, `status`, `verification_status`. `{ documents, total, page, page_size, total_pages, has_next, has_previous }`. A student gets their own only. No extracted fields or file links in a list                           |
+| `POST /`                | Admin               | `{ file_id, document_type? }`. 202 `{ task_id, file_id, status, message }` at once; the worker reads the file. Asking again while it waits returns the same task. 422 `DOCUMENT_NOT_READABLE` unless the file is PDF, PNG, JPEG or WebP  |
+| `GET /status/:fileId`   | Admin, or the owner | `{ file_id, task_id, status, verification_status, error, updated_at }`. `status` is `NOT_STARTED`, `PENDING`, `PROCESSING`, `COMPLETED` or `FAILED`                                                                                      |
+| `GET /task/:taskId`     | Admin, or the owner | `{ task_id, file_id, status, result, error, error_details }`, as `/assessments/task/:id`                                                                                                                                                 |
+| `GET /:fileId`          | Admin, or the owner | The result: `verification_status` (the one that stands), `automatic_status`, `reasons` (`[{ code, message }]`), `detected_type`, `confidence`, `extracted_data`, `decision`, and `blob_url` (15 minutes). 404 until a check is asked for |
+| `PUT /:fileId/decision` | Admin               | `{ decision: verified \| needs_review \| rejected, note? }`. Overrides the check and stays when the document is read again                                                                                                               |
+
+Anyone but an admin or the owner gets 404 for a document, so ids cannot be probed. The outside
+service's response fields were never read by any screen (`documentApi` in the portal has no
+caller), so the shapes above are this service's own, in the outside service's snake_case.
 
 ## Dropped: `POST /api/v1/api-keys/generate`
 
@@ -147,8 +189,8 @@ the old API is switched off.
   - A track sent with an application must be one the cohort offers.
   - Document reviews: an unknown document id answers 404 (it was skipped); files an admin
     attached no longer hold up enrolment; a student is moved only while still onboarding.
-  - Onboarding documents are stored with `ocrStatus: "pending"`; the check that reads them
-    arrives with the OCR module.
+  - Onboarding documents are stored with `ocrStatus: "pending"`; the worker reads them when
+    `DOCUMENT_VERIFICATION_AUTO=true` (decision 23), otherwise when an admin submits them.
   - Emails go through the outbox, so a status change and its email succeed or fail together.
 - **Students (decision 16).**
   - Every route checks the caller against the student: an admin, a trainer or tutor of the
@@ -156,8 +198,7 @@ the old API is switched off.
     any student, and any student read or change another student's record by id.
   - `GET /students` shows trainers and tutors only the students on tracks they teach. `stats`
     counts every status under the same cohort and track filter, ignoring the status filter.
-  - `PATCH /students/:id`: a student may send `emergencyContacts` only; anything else answers
-    403. The old route let a student set their own status, number, cohort and track. Setting
+  - `PATCH /students/:id`: a student may send `emergencyContacts` only; anything else answers 403. The old route let a student set their own status, number, cohort and track. Setting
     status `ENROLLED` activates an account still marked pending.
   - `GET /students/:id` leaves `documents` empty for the student's teachers. `graduationDate`,
     `extras` and each contact's `address` are now returned.
@@ -169,8 +210,8 @@ the old API is switched off.
     database error).
   - Documents: PDF, images and Office files up to the upload limit, 30 per student. Deleting
     one also removes the file from storage.
-  - `POST /students/:id/documents/verify` marks the PDFs `pending` again; the check that reads
-    them arrives with the OCR module.
+  - `POST /students/:id/documents/verify` marks the PDFs `pending` again; the worker reads
+    them when `DOCUMENT_VERIFICATION_AUTO=true` (decision 23).
   - `POST /students/:id/id-card` no longer removes the photo's background (that needed a
     300 MB image model in the API). It uses the photo as sent, or the profile photo, and
     escapes every value it prints. `imageBase64` must be a PNG, JPEG, GIF or WebP.
@@ -274,4 +315,3 @@ the old API is switched off.
     `scheduled_at` and `data` are rejected.
   - Preferences are stored for all four switches; none of them changes delivery yet, because
     the inbox is the only channel.
-

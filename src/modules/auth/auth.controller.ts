@@ -15,6 +15,7 @@ import { AuthService, LoginResult, TokenPair } from './auth.service';
 import {
   ForgotPasswordDto,
   GoogleLoginDto,
+  MicrosoftLoginDto,
   LoginDto,
   LogoutDto,
   NonceDto,
@@ -75,6 +76,20 @@ export class AuthController {
     @Headers('user-agent') ua?: string,
   ): Promise<LoginResult> {
     return this.auth.googleLogin(dto.idToken, { ip, userAgent: ua });
+  }
+
+  @Public()
+  @Throttle(SENSITIVE)
+  @Post('microsoft-login')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Sign in with a Microsoft Entra ID token' })
+  @ApiOkResponse({ type: LoginResponseDto })
+  microsoftLogin(
+    @Body() dto: MicrosoftLoginDto,
+    @Ip() ip: string,
+    @Headers('user-agent') ua?: string,
+  ): Promise<LoginResult> {
+    return this.auth.microsoftLogin(dto.idToken, { ip, userAgent: ua });
   }
 
   @Public()

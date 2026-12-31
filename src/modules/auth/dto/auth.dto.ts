@@ -61,6 +61,13 @@ export class GoogleLoginDto {
   idToken!: string;
 }
 
+export class MicrosoftLoginDto {
+  @ApiProperty({ description: 'Microsoft Entra ID token (OpenID Connect)' })
+  @IsString()
+  @Length(1, 8192)
+  idToken!: string;
+}
+
 export class RegisterApplicantDto {
   @ApiProperty()
   @NormalizeEmail()

@@ -146,6 +146,9 @@ describe('Users', () => {
         lastName: '',
         profile: { phone: '0803' },
       });
+      // A tutor made here is on the tutors list, like one made through the tutors screen.
+      const tutors = await api().get('/api/v1/tutors').set(auth(superAdmin.token)).expect(200);
+      expect(JSON.stringify(tutors.body.data)).toContain('tunde@example.com');
       // No password yet: nothing signs in.
       expect((await login(ctx, 'tunde@example.com', PASSWORD)).status).toBe(401);
 

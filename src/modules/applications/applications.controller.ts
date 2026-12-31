@@ -90,7 +90,7 @@ export class ApplicationsController {
   @ApiOkResponse({ type: [ApplicationDto] })
   async list(@Query() query: ListApplicationsQueryDto) {
     const result = await this.applications.list(query);
-    return paged(result.applications, result.pagination);
+    return paged(result.applications, result.pagination, { stats: result.stats });
   }
 
   @Patch('bulk-status')

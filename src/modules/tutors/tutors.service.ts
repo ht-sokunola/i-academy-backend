@@ -188,16 +188,19 @@ export class TutorsService extends PrismaRepository {
     input: CreateTutorDto,
     slots: ReturnType<typeof slotRows>,
   ): Promise<string> {
-    const tutor = await this.db.tutor.create({
-      data: {
-        userId,
-        status,
-        bio: input.bio ?? null,
-        headline: input.headline ?? null,
-        timezone: input.timezone ?? null,
-        yearsExperience: input.yearsExperience ?? null,
-        specialties: cleanSpecialties(input.specialties ?? []),
-      },
+    const details = {
+      status,
+      bio: input.bio ?? null,
+      headline: input.headline ?? null,
+      timezone: input.timezone ?? null,
+      yearsExperience: input.yearsExperience ?? null,
+      specialties: cleanSpecialties(input.specialties ?? []),
+    };
+    // Making the account already gave it an empty tutor profile; this fills it in.
+    const tutor = await this.db.tutor.upsert({
+      where: { userId },
+      update: details,
+      create: { userId, ...details },
     });
     if (slots.length) {
       await this.db.tutorAvailability.createMany({

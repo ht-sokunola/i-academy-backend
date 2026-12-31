@@ -344,6 +344,42 @@ describe('Auth', () => {
     });
   });
 
+  describe('Microsoft sign-in', () => {
+    it('signs in an existing user by a verified Microsoft address', async () => {
+      const user = await insertUser(ctx, Role.ADMIN, { email: 'admin@example.com' });
+      const res = await request(ctx.http)
+        .post('/api/v1/auth/microsoft-login')
+        .send({ idToken: 'microsoft:admin@example.com' })
+        .expect(200);
+      expect(res.body.data.user.id).toBe(user.id);
+      expect(res.body.data.token).toEqual(expect.any(String));
+    });
+
+    it('falls back to the sign-in name when the mail address has no account', async () => {
+      const user = await insertUser(ctx, Role.TUTOR, { email: 'tutor@example.com' });
+      const res = await request(ctx.http)
+        .post('/api/v1/auth/microsoft-login')
+        .send({ idToken: 'microsoft:alias@example.com,Tutor@Example.com' })
+        .expect(200);
+      expect(res.body.data.user.id).toBe(user.id);
+    });
+
+    it('rejects an address without an account and an account that may not sign in', async () => {
+      const stranger = await request(ctx.http)
+        .post('/api/v1/auth/microsoft-login')
+        .send({ idToken: 'microsoft:stranger@example.com' });
+      expect(stranger.status).toBe(404);
+      expect(stranger.body.message).toContain('Microsoft');
+
+      await insertUser(ctx, Role.TUTOR, { email: 'gone@example.com', status: 'INACTIVE' });
+      const inactive = await request(ctx.http)
+        .post('/api/v1/auth/microsoft-login')
+        .send({ idToken: 'microsoft:gone@example.com' });
+      expect(inactive.status).toBeGreaterThanOrEqual(400);
+      expect(inactive.body.data?.token).toBeUndefined();
+    });
+  });
+
   describe('applicant registration', () => {
     async function openCohort(overrides: Record<string, unknown> = {}) {
       const form = await ctx.prisma.applicationForm.create({

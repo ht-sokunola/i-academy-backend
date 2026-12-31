@@ -418,6 +418,8 @@ describe('Applications', () => {
         .set(as(admin))
         .expect(200);
       expect(reviewing.body.data.map((row: { id: string }) => row.id)).toEqual([ada.id]);
+      // The counts cover the cohort and track, whatever the status filter, page or search.
+      expect(reviewing.body.stats).toEqual({ PENDING: 1, REVIEWING: 1 });
       const found = await api().get('/api/v1/applications?search=BOLA').set(as(admin)).expect(200);
       expect(found.body.data).toHaveLength(1);
       expect(found.body.data[0].applicantEmail).toBe('bola@example.com');

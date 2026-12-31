@@ -25,5 +25,5 @@ Object.assign(process.env, {
   PASSWORD_BREACH_CHECK: 'off',
   EMAIL_TRANSPORT: 'memory',
   STORAGE_DRIVER: 'memory',
-  ASSESSMENT_GENERATOR: 'fake',
+  AI_PROVIDER: 'fake',
 });

@@ -132,7 +132,8 @@ model ApplicationDocument {
   reviewedAt      DateTime? @map("reviewed_at")
   rejectionReason String?   @map("rejection_reason")
 
-  application Application @relation(fields: [applicationId], references: [id])
+  application  Application           @relation(fields: [applicationId], references: [id])
+  verification DocumentVerification?
 
   @@map("application_documents")
 }
@@ -224,13 +225,14 @@ model EmergencyContact {
 }
 
 model StudentDocument {
-  id         String   @id @default(uuid()) @db.Uuid
-  studentId  String   @map("student_id") @db.Uuid
-  fileKey    String   @map("file_key")
-  fileName   String   @map("file_name")
-  fileType   String?  @map("file_type")
-  uploadedAt DateTime @default(now()) @map("uploaded_at")
-  student    Student  @relation(fields: [studentId], references: [id])
+  id           String                @id @default(uuid()) @db.Uuid
+  studentId    String                @map("student_id") @db.Uuid
+  fileKey      String                @map("file_key")
+  fileName     String                @map("file_name")
+  fileType     String?               @map("file_type")
+  uploadedAt   DateTime              @default(now()) @map("uploaded_at")
+  student      Student               @relation(fields: [studentId], references: [id])
+  verification DocumentVerification?
 
   @@map("student_documents")
 }
@@ -1047,4 +1049,139 @@ model NotificationPreference {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("notification_preferences")
+}
+
+/// Which video service meetings are created on, and its sealed credentials. One row (id 1).
+model MeetingProviderSetting {
+  id          Int      @id @default(1)
+  /// "zoom", "google_meet", "teams", or "none" until an admin chooses.
+  provider    String   @default("none") @db.VarChar(20)
+  /// Each provider's credentials as sealed JSON, kept so switching back needs no re-entry.
+  zoom        String?
+  googleMeet  String?  @map("google_meet")
+  teams       String?
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @map("updated_at")
+
+  @@map("meeting_provider_settings")
+}
+
+model Meeting {
+  id                 String    @id @db.Uuid
+  title              String    @db.VarChar(200)
+  description        String    @default("") @db.VarChar(2000)
+  /// "scheduled" or "adhoc".
+  meetingType        String    @map("meeting_type") @db.VarChar(20)
+  /// "scheduled" or "cancelled"; in progress and completed are worked out from the times.
+  status             String    @db.VarChar(20)
+  startTime          DateTime  @map("start_time")
+  endTime            DateTime  @map("end_time")
+  timezone           String    @db.VarChar(64)
+  /// The service the call was created on, and that service's own id for it.
+  provider           String    @db.VarChar(20)
+  providerMeetingId  String    @map("provider_meeting_id") @db.VarChar(500)
+  joinUrl            String    @map("join_url") @db.VarChar(2000)
+  hostUrl            String?   @map("host_url") @db.VarChar(2000)
+  passcode           String?   @db.VarChar(100)
+  cohortId           String?   @map("cohort_id") @db.Uuid
+  trackId            String?   @map("track_id") @db.Uuid
+  organizerId        String    @map("organizer_id") @db.Uuid
+  organizerEmail     String    @map("organizer_email") @db.VarChar(320)
+  organizerName      String    @map("organizer_name") @db.VarChar(200)
+  isRecordingEnabled Boolean   @default(false) @map("is_recording_enabled")
+  joinBeforeHost     Boolean   @default(false) @map("join_before_host")
+  createdAt          DateTime  @map("created_at")
+  updatedAt          DateTime  @map("updated_at")
+  cancelledAt        DateTime? @map("cancelled_at")
+  cancellationReason String?   @map("cancellation_reason") @db.VarChar(500)
+
+  participants MeetingParticipant[]
+
+  @@index([startTime])
+  @@index([cohortId, startTime])
+  @@index([organizerId, startTime])
+  @@map("meetings")
+}
+
+model MeetingParticipant {
+  meetingId String    @map("meeting_id") @db.Uuid
+  email     String    @db.VarChar(320)
+  userId    String?   @map("user_id") @db.Uuid
+  name      String?   @db.VarChar(200)
+  /// "organizer" or "attendee".
+  role      String    @db.VarChar(20)
+  /// Null until attendance is marked.
+  attended  Boolean?
+  joinTime  DateTime? @map("join_time")
+  leaveTime DateTime? @map("leave_time")
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@id([meetingId, email])
+  @@index([userId])
+  @@map("meeting_participants")
+}
+
+/// Attendance rules: scope "global", or a meeting id for that meeting's override.
+model MeetingAttendanceSetting {
+  scopeKey    String   @id @map("scope_key") @db.VarChar(64)
+  values      Json
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @map("created_at")
+  updatedAt   DateTime @map("updated_at")
+
+  @@map("meeting_attendance_settings")
+}
+
+enum DocumentVerificationStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+/// The check on one uploaded document: what the reader found on it, what the rules made of
+/// that, and what an admin decided. One row per document. Checking again replaces the reading
+/// and keeps the admin's decision, which always wins.
+model DocumentVerification {
+  id                    String                     @id @db.Uuid
+  /// Exactly one of the two: the application document or the student document checked.
+  applicationDocumentId String?                    @unique @map("application_document_id") @db.Uuid
+  studentDocumentId     String?                    @unique @map("student_document_id") @db.Uuid
+  /// The id the portal polls. A new one each time the document is queued.
+  taskId                String                     @unique @map("task_id") @db.Uuid
+  status                DocumentVerificationStatus @default(PENDING)
+  /// What the person was asked to upload, as a label such as "code_of_conduct".
+  expectedType          String?                    @map("expected_type") @db.VarChar(100)
+  detectedType          String?                    @map("detected_type") @db.VarChar(100)
+  confidence            Float?
+  signatureDetected     Boolean?                   @map("signature_detected")
+  /// The fields read from the document (name, date of birth, numbers, dates): personal data,
+  /// sealed with APP_ENCRYPTION_KEY.
+  extractedEnc          String?                    @map("extracted_enc") @db.Text
+  /// What the rules concluded: "verified", "needs_review" or "rejected".
+  result                String?                    @db.VarChar(20)
+  /// Why, as `[{ code, message }]`. Never carries a value read from the document.
+  reasons               Json?
+  /// The engine that read it: "anthropic", "google", "openai", "azure-openai" or "fake".
+  reader                String?                    @db.VarChar(40)
+  error                 String?                    @db.VarChar(500)
+  /// An admin's final word, in the same three values. Null until one is given.
+  decision              String?                    @db.VarChar(20)
+  decisionNote          String?                    @map("decision_note") @db.VarChar(1000)
+  decidedById           String?                    @map("decided_by_id") @db.Uuid
+  decidedAt             DateTime?                  @map("decided_at")
+  requestedById         String?                    @map("requested_by_id") @db.Uuid
+  createdAt             DateTime                   @map("created_at")
+  queuedAt              DateTime                   @map("queued_at")
+  startedAt             DateTime?                  @map("started_at")
+  finishedAt            DateTime?                  @map("finished_at")
+  updatedAt             DateTime                   @map("updated_at")
+
+  applicationDocument ApplicationDocument? @relation(fields: [applicationDocumentId], references: [id], onDelete: Cascade)
+  studentDocument     StudentDocument?     @relation(fields: [studentDocumentId], references: [id], onDelete: Cascade)
+
+  @@index([status, queuedAt])
+  @@index([createdAt])
+  @@map("document_verifications")
 }

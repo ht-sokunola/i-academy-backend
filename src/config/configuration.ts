@@ -47,6 +47,10 @@ export const authConfig = registerAs('auth', () => ({
   maxFailedLogins: Number(process.env.MAX_FAILED_LOGINS),
   /** OAuth client id that Google ID tokens must be issued for; empty disables Google sign-in. */
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? '',
+  /** App registration that Microsoft ID tokens must be issued for; empty disables Microsoft sign-in. */
+  microsoftClientId: process.env.MICROSOFT_CLIENT_ID ?? '',
+  /** The one directory (tenant) whose accounts may sign in. Never `common` or `organizations`. */
+  microsoftTenantId: process.env.MICROSOFT_TENANT_ID ?? '',
 }));
 
 export const securityConfig = registerAs('security', () => ({
@@ -77,10 +81,39 @@ export const storageConfig = registerAs('storage', () => ({
   endpoint: process.env.S3_ENDPOINT ?? '',
 }));
 
+export const AI_PROVIDERS = ['google', 'anthropic', 'openai', 'azure-openai', 'fake'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+/** Used when `AI_MODEL` is not set. Azure names its model by deployment, so it has none. */
+const DEFAULT_AI_MODELS: Record<AiProvider, string> = {
+  google: 'gemini-3.8-flash',
+  anthropic: 'claude-opus-5-6',
+  openai: 'gpt-6.3-astra',
+  'azure-openai': '',
+  fake: '',
+};
+
+/** `azure openai` and `azure_openai` are accepted as spellings of `azure-openai`. */
+export const normaliseAiProvider = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-');
+
+const aiProvider = () => normaliseAiProvider(process.env.AI_PROVIDER as string) as AiProvider;
+
 export const assessmentConfig = registerAs('assessment', () => ({
-  generator: process.env.ASSESSMENT_GENERATOR as 'claude' | 'fake',
-  anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? '',
-  model: process.env.ASSESSMENT_AI_MODEL as string,
+  /** Who writes assessment questions, and with which key and model. */
+  ai: {
+    provider: aiProvider(),
+    apiKey: process.env.AI_PROVIDER_KEY || process.env.ANTHROPIC_API_KEY || '',
+    model: process.env.AI_MODEL || DEFAULT_AI_MODELS[aiProvider()],
+    azure: {
+      endpoint: process.env.AZURE_OPENAI_ENDPOINT ?? '',
+      deployment: process.env.AZURE_OPENAI_DEPLOYMENT ?? '',
+      apiVersion: process.env.AZURE_OPENAI_API_VERSION as string,
+    },
+  },
   /** Reminder, expired and results emails to applicants. */
   notices: {
     enabled: process.env.ASSESSMENT_NOTICES_ENABLED === 'true',
@@ -99,6 +132,14 @@ export const assessmentConfig = registerAs('assessment', () => ({
   },
 }));
 
+export const documentsConfig = registerAs('documents', () => ({
+  /**
+   * Read every application document the portal marks for a check (at upload and on "Run
+   * document verification") without an admin submitting each one.
+   */
+  autoVerify: process.env.DOCUMENT_VERIFICATION_AUTO === 'true',
+}));
+
 export const allConfigs = [
   appConfig,
   dbConfig,
@@ -108,6 +149,7 @@ export const allConfigs = [
   emailConfig,
   storageConfig,
   assessmentConfig,
+  documentsConfig,
 ];
 
 export type AppConfig = ReturnType<typeof appConfig>;
@@ -118,3 +160,4 @@ export type SecurityConfig = ReturnType<typeof securityConfig>;
 export type EmailConfig = ReturnType<typeof emailConfig>;
 export type StorageConfig = ReturnType<typeof storageConfig>;
 export type AssessmentConfig = ReturnType<typeof assessmentConfig>;
+export type DocumentsConfig = ReturnType<typeof documentsConfig>;

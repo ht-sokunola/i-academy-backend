@@ -68,6 +68,18 @@ export class UsersRepository extends PrismaRepository {
     return this.db.user.count({ where: { role } });
   }
 
+  /**
+   * A tutor or trainer account needs a tutor profile to appear on the tutors list and be put
+   * on a track. Safe to call twice: an existing profile is left as it is.
+   */
+  async ensureTutorProfile(userId: string): Promise<void> {
+    await this.db.tutor.upsert({
+      where: { userId },
+      update: {},
+      create: { userId, specialties: [] },
+    });
+  }
+
   async emailTaken(email: string, exceptUserId?: string): Promise<boolean> {
     const found = await this.db.user.findFirst({
       where: {

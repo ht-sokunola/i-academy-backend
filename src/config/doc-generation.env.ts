@@ -17,7 +17,7 @@ export function applyDocGenerationEnv(): void {
     APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
     HASH_PEPPER: randomBytes(32).toString('base64url'),
     EMAIL_TRANSPORT: 'log',
-    ASSESSMENT_GENERATOR: 'fake',
+    AI_PROVIDER: 'fake',
   };
   for (const [key, value] of Object.entries(placeholders)) {
     if (!process.env[key]) process.env[key] = value;

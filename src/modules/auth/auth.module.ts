@@ -9,6 +9,10 @@ import { AuthController, JwksController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { GoogleIdTokenVerifier, GoogleJwksIdTokenVerifier } from './google-id-token.verifier';
 import { JwtAuthGuard } from './jwt-auth.guard';
+import {
+  MicrosoftIdTokenVerifier,
+  MicrosoftJwksIdTokenVerifier,
+} from './microsoft-id-token.verifier';
 import { JwtKeysService } from './jwt-keys.service';
 import { JwtStrategy } from './jwt.strategy';
 
@@ -43,6 +47,7 @@ import { JwtStrategy } from './jwt.strategy';
     JwtStrategy,
     JwtAuthGuard,
     { provide: GoogleIdTokenVerifier, useClass: GoogleJwksIdTokenVerifier },
+    { provide: MicrosoftIdTokenVerifier, useClass: MicrosoftJwksIdTokenVerifier },
   ],
   exports: [JwtAuthGuard],
 })

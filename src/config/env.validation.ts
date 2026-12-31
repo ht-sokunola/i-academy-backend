@@ -1,4 +1,5 @@
 import * as Joi from 'joi';
+import { AI_PROVIDERS, normaliseAiProvider } from './configuration';
 
 /**
  * Boot-time environment validation.
@@ -52,6 +53,12 @@ export const envValidationSchema = Joi.object({
   APPLICATION_LINK_TTL_HOURS: Joi.number().integer().min(1).max(168).default(24),
   MAX_FAILED_LOGINS: Joi.number().integer().min(3).max(20).default(5),
   GOOGLE_CLIENT_ID: Joi.string().allow('').default(''),
+  MICROSOFT_CLIENT_ID: Joi.string().allow('').default(''),
+  // A directory id, not `common`: tokens from other tenants carry emails nobody verified.
+  MICROSOFT_TENANT_ID: Joi.string().guid().allow('').default('').messages({
+    'string.guid':
+      '"MICROSOFT_TENANT_ID" must be the directory (tenant) id, not a name or "common"',
+  }),
 
   APP_ENCRYPTION_KEY: Joi.string().base64().length(44).required(),
   // Comma-separated retired keys, still accepted for decryption while old outbox rows drain.
@@ -106,18 +113,58 @@ export const envValidationSchema = Joi.object({
     .allow('')
     .default(''),
 
-  // Assessment questions are written by Claude in the worker. `fake` returns canned questions
-  // without calling anything: tests and local runs without a key only.
-  ASSESSMENT_GENERATOR: Joi.string()
-    .valid('claude', 'fake')
-    .default('claude')
-    .when('NODE_ENV', { is: 'production', then: Joi.valid('claude') }),
-  ANTHROPIC_API_KEY: Joi.string().when('ASSESSMENT_GENERATOR', {
-    is: 'claude',
+  // Who writes assessment questions in the worker. `fake` returns canned questions without
+  // calling anything: tests and local runs without a key only.
+  AI_PROVIDER: Joi.string()
+    .custom((value: string, helpers) => {
+      const provider = normaliseAiProvider(value);
+      return (AI_PROVIDERS as readonly string[]).includes(provider)
+        ? provider
+        : helpers.error('any.only');
+    })
+    .default('anthropic')
+    .when('NODE_ENV', { is: 'production', then: Joi.invalid('fake') })
+    .messages({
+      'any.only': '"AI_PROVIDER" must be one of google, anthropic, openai, azure-openai, fake',
+      'any.invalid': '"AI_PROVIDER" cannot be fake in production',
+    }),
+  // The key for that provider. `ANTHROPIC_API_KEY` is still read when the provider is anthropic.
+  AI_PROVIDER_KEY: Joi.string()
+    .allow('')
+    .when('AI_PROVIDER', {
+      is: Joi.valid('fake', 'anthropic'),
+      then: Joi.optional(),
+      otherwise: Joi.string().min(1).required(),
+    }),
+  ANTHROPIC_API_KEY: Joi.string()
+    .allow('')
+    .when('AI_PROVIDER', {
+      is: 'anthropic',
+      then: Joi.when('AI_PROVIDER_KEY', {
+        is: Joi.string().min(1).required(),
+        then: Joi.optional(),
+        otherwise: Joi.string().min(1).required(),
+      }),
+      otherwise: Joi.optional(),
+    }),
+  // Optional: each provider has a default model. Azure uses the deployment below instead.
+  AI_MODEL: Joi.string().allow('').default(''),
+  AZURE_OPENAI_ENDPOINT: Joi.string()
+    .uri({ scheme: ['https'] })
+    .when('AI_PROVIDER', {
+      is: 'azure-openai',
+      then: Joi.required(),
+      otherwise: Joi.optional().allow(''),
+    }),
+  AZURE_OPENAI_DEPLOYMENT: Joi.string().when('AI_PROVIDER', {
+    is: 'azure-openai',
     then: Joi.required(),
     otherwise: Joi.optional().allow(''),
   }),
-  ASSESSMENT_AI_MODEL: Joi.string().default('claude-opus-5-6'),
+  AZURE_OPENAI_API_VERSION: Joi.string().default('2024-10-21'),
+  // Documents are read by the same provider. Off: only documents an admin submits are read.
+  // On: the worker also reads every application document marked for a check.
+  DOCUMENT_VERIFICATION_AUTO: Joi.boolean().default(false),
 
   // The entry test made automatically for each track of a cohort that becomes active.
   ASSESSMENT_NOTICES_ENABLED: Joi.boolean().default(true),
