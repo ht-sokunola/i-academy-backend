@@ -12,55 +12,44 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import {
   ApplicationStatus,
-  AttendanceStatus,
   CohortStatus,
   EnrollmentStatus,
   StudentStatus,
 } from '../../generated/prisma/enums';
 import { lastMonths } from '../dashboard/academy-time';
+import { type AttendanceTally, MeetingAttendance } from '../meetings/meeting-attendance.service';
 import type { ReportsQueryDto } from './reports.dto';
 
 const S = ApplicationStatus;
-const STATUS_COLOURS: Record<string, string> = {
-  PENDING: '#f59e0b',
-  REVIEWING: '#8b5cf6',
-  APPROVED: '#10b981',
-  REJECTED: '#ef4444',
-  ASSESSMENT_SCHEDULED: '#3b82f6',
-  ASSESSMENT_SUBMITTED: '#06b6d4',
-  AWAITING_ADMISSION: '#f59e0b',
-  ADMISSION_OFFERED: '#14b8a6',
-  ADMISSION_ACCEPTED: '#22c55e',
-  ADMISSION_REJECTED: '#f43f5e',
-};
 const ASSESSED = [
   S.ASSESSMENT_SUBMITTED,
   S.AWAITING_ADMISSION,
   S.ADMISSION_OFFERED,
   S.ADMISSION_ACCEPTED,
 ];
-/** Each stage counts everyone who reached it, so the funnel only ever narrows. */
-const FUNNEL: { stage: string; fill: string; statuses: ApplicationStatus[] }[] = [
-  { stage: 'Applications Received', fill: '#3b82f6', statuses: Object.values(S) },
+/**
+ * Each stage counts everyone who reached it, so the funnel only ever narrows. The stages are
+ * about applications. The last one is an accepted admission offer, which is not the same as
+ * being enrolled: across this report "enrolled" always means a student whose status is
+ * ENROLLED (`metrics.enrolledStudents`), and someone who has accepted may still be onboarding.
+ */
+const FUNNEL: { stage: string; statuses: ApplicationStatus[] }[] = [
+  { stage: 'Applications received', statuses: Object.values(S) },
   {
-    stage: 'Under Review',
-    fill: '#8b5cf6',
+    stage: 'Under review',
     statuses: [S.REVIEWING, S.APPROVED, S.ASSESSMENT_SCHEDULED, ...ASSESSED],
   },
-  { stage: 'Assessed', fill: '#10b981', statuses: ASSESSED },
-  {
-    stage: 'Offers Extended',
-    fill: '#f59e0b',
-    statuses: [S.ADMISSION_OFFERED, S.ADMISSION_ACCEPTED],
-  },
-  { stage: 'Enrolled', fill: '#ef4444', statuses: [S.ADMISSION_ACCEPTED] },
+  { stage: 'Assessed', statuses: ASSESSED },
+  { stage: 'Offers extended', statuses: [S.ADMISSION_OFFERED, S.ADMISSION_ACCEPTED] },
+  { stage: 'Admission accepted', statuses: [S.ADMISSION_ACCEPTED] },
 ];
+/** Best band first. The portal colours them by position. */
 const GRADES = [
-  { grade: 'A (90-100)', color: '#10b981', key: 'a' },
-  { grade: 'B (80-89)', color: '#3b82f6', key: 'b' },
-  { grade: 'C (70-79)', color: '#f59e0b', key: 'c' },
-  { grade: 'D (60-69)', color: '#ef4444', key: 'd' },
-  { grade: 'F (<60)', color: '#6b7280', key: 'f' },
+  { grade: 'A (90-100)', key: 'a' },
+  { grade: 'B (80-89)', key: 'b' },
+  { grade: 'C (70-79)', key: 'c' },
+  { grade: 'D (60-69)', key: 'd' },
+  { grade: 'F (<60)', key: 'f' },
 ] as const;
 const PASS_MARK = 60;
 const ATTENDANCE_TARGET = 85;
@@ -85,6 +74,7 @@ export class ReportsService extends PrismaRepository {
   constructor(
     txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly attendance: MeetingAttendance,
     config: ConfigService,
   ) {
     super(txHost);
@@ -161,32 +151,49 @@ export class ReportsService extends PrismaRepository {
     );
   }
 
+  /** The user ids of the students in scope, which is how meeting attendance knows them. */
+  private async userIds(scope: Scope): Promise<string[]> {
+    const rows = await this.db.student.findMany({
+      where: this.students(scope),
+      select: { userId: true },
+    });
+    return rows.map((row) => row.userId);
+  }
+
   private async metrics(scope: Scope) {
     const students = this.students(scope);
     const records = { enrollment: { student: students } };
-    const [totalStudents, attendance, enrollments, grade] = await Promise.all([
+    const [enrolledStudents, attendance, enrollments, grade] = await Promise.all([
       this.db.student.count({ where: { ...students, status: StudentStatus.ENROLLED } }),
-      this.db.attendanceRecord.groupBy({ by: ['status'], where: records, _count: { _all: true } }),
+      // Attendance is what the meetings recorded for these students.
+      this.userIds(scope).then((ids) => this.attendance.totals(ids)),
       this.db.enrollment.groupBy({
         by: ['status'],
         where: { student: students },
         _count: { _all: true },
       }),
-      this.db.progressSnapshot.aggregate({ where: records, _avg: { score: true } }),
+      this.db.progressSnapshot.aggregate({
+        where: records,
+        _avg: { score: true },
+        _count: { score: true },
+      }),
     ]);
     const total = (rows: { _count: { _all: number } }[]) =>
       rows.reduce((sum, row) => sum + row._count._all, 0);
-    const attended = attendance.filter(
-      (row) => row.status === AttendanceStatus.PRESENT || row.status === AttendanceStatus.LATE,
-    );
+    // Each rate comes with the number of records behind it: a rate of 0 over 0 records means
+    // nothing has been recorded, not that nobody attended or passed.
     return {
-      totalStudents,
+      /** Students whose status is ENROLLED: the one meaning of "enrolled" in this report. */
+      enrolledStudents,
       avgCompletionRate: percent(
         total(enrollments.filter((row) => row.status === EnrollmentStatus.COMPLETED)),
         total(enrollments),
       ),
+      enrollments: total(enrollments),
       avgGrade: oneDecimal(grade._avg.score),
-      overallAttendanceRate: percent(total(attended), total(attendance)),
+      gradedRecords: grade._count.score,
+      overallAttendanceRate: percent(attendance.attended, attendance.marked),
+      attendanceRecords: attendance.marked,
     };
   }
 
@@ -207,31 +214,27 @@ export class ReportsService extends PrismaRepository {
     const at = (statuses: ApplicationStatus[]) =>
       statuses.reduce((sum, status) => sum + (counts.get(status) ?? 0), 0);
     return {
-      applicationFunnel: FUNNEL.map(({ stage, fill, statuses }) => ({
-        stage,
-        value: at(statuses),
-        fill,
-      })),
+      applicationFunnel: FUNNEL.map(({ stage, statuses }) => ({ stage, value: at(statuses) })),
       applicationStatus: Object.values(S)
-        .map((status) => ({
-          status,
-          count: counts.get(status) ?? 0,
-          color: STATUS_COLOURS[status] ?? '#9ca3af',
-        }))
+        .map((status) => ({ status, count: counts.get(status) ?? 0 }))
         .filter((item) => item.count > 0),
     };
   }
 
-  /** Applications received, and how many of them went on to enrol, for the last six months. */
+  /**
+   * Applications received each month for the last six months, and how many of those have since
+   * had their admission offer accepted (`accepted`, the funnel's last stage, counted by the
+   * month the application came in).
+   */
   private async applicationTrend(scope: Scope) {
     const months = lastMonths(this.clock.now(), this.timeZone, 6);
     const since = new Date(this.clock.now().getTime() - 190 * DAY_MS);
     const rows = await this.db.$queryRaw<
-      { month: string; applications: number; enrolled: number }[]
+      { month: string; applications: number; accepted: number }[]
     >`
       SELECT to_char((a."submitted_at" AT TIME ZONE 'UTC') AT TIME ZONE ${this.timeZone}, 'YYYY-MM') AS month,
              COUNT(*)::int AS applications,
-             COUNT(*) FILTER (WHERE a."status" = 'ADMISSION_ACCEPTED')::int AS enrolled
+             COUNT(*) FILTER (WHERE a."status" = 'ADMISSION_ACCEPTED')::int AS accepted
       FROM "applications" a
       WHERE a."submitted_at" >= ${since}
         AND ${scope.cohortId ? Prisma.sql`a."cohort_id" = ${scope.cohortId}::uuid` : Prisma.sql`TRUE`}
@@ -241,7 +244,7 @@ export class ReportsService extends PrismaRepository {
     return months.map(({ key, label }) => ({
       month: label,
       applications: byMonth.get(key)?.applications ?? 0,
-      enrolled: byMonth.get(key)?.enrolled ?? 0,
+      accepted: byMonth.get(key)?.accepted ?? 0,
     }));
   }
 
@@ -272,6 +275,7 @@ export class ReportsService extends PrismaRepository {
               completed: number;
               snapshots: number;
               done: number;
+              graded: number;
               avg: number | null;
             }[]
           >`
@@ -280,45 +284,65 @@ export class ReportsService extends PrismaRepository {
                    COUNT(DISTINCT e."id") FILTER (WHERE e."status" = 'COMPLETED')::int AS completed,
                    COUNT(p."id")::int AS snapshots,
                    COUNT(p."id") FILTER (WHERE p."status" = 'COMPLETED')::int AS done,
+                   COUNT(p."score")::int AS graded,
                    AVG(p."score")::float AS avg
             FROM "students" s
             JOIN "enrollments" e ON e."student_id" = s."id"
             LEFT JOIN "progress_snapshots" p ON p."enrollment_id" = e."id"
             WHERE s."cohort_id" = ANY(${ids}::uuid[]) AND ${inTracks}
             GROUP BY s."cohort_id"`,
-          this.db.$queryRaw<{ cohort_id: string; total: number; attended: number }[]>`
-            SELECT s."cohort_id",
-                   COUNT(*)::int AS total,
-                   COUNT(*) FILTER (WHERE r."status" IN ('PRESENT', 'LATE'))::int AS attended
-            FROM "students" s
-            JOIN "enrollments" e ON e."student_id" = s."id"
-            JOIN "attendance_records" r ON r."enrollment_id" = e."id"
-            WHERE s."cohort_id" = ANY(${ids}::uuid[]) AND ${inTracks}
-            GROUP BY s."cohort_id"`,
+          this.cohortAttendance(ids, tracks),
         ])
-      : [[], []];
+      : [[], new Map<string, AttendanceTally>()];
     const progressOf = new Map(progress.map((row) => [row.cohort_id, row]));
-    const attendanceOf = new Map(attendance.map((row) => [row.cohort_id, row]));
     return {
       progress: shown.map((cohort) => {
         const row = progressOf.get(cohort.id);
         return {
           cohort: cohort.name,
           progress: wholePercent(row?.done ?? 0, row?.snapshots ?? 0),
+          /** Milestone records behind `progress`; none means nothing has been recorded. */
+          progressRecords: row?.snapshots ?? 0,
           completion: wholePercent(row?.completed ?? 0, row?.enrollments ?? 0),
+          enrollments: row?.enrollments ?? 0,
           avgGrade: oneDecimal(row?.avg ?? null),
+          gradedRecords: row?.graded ?? 0,
         };
       }),
       attendance: shown.map((cohort) => {
-        const row = attendanceOf.get(cohort.id);
+        const row = attendance.get(cohort.id);
         return {
           cohort: cohort.name,
-          rate: percent(row?.attended ?? 0, row?.total ?? 0),
+          rate: percent(row?.attended ?? 0, row?.marked ?? 0),
+          /** Marked places behind `rate`; none means nothing has been marked. */
+          records: row?.marked ?? 0,
           target: ATTENDANCE_TARGET,
         };
       }),
       options: [...cohorts].reverse().map(({ id, name }) => ({ id, name })),
     };
+  }
+
+  /** Each cohort's students' places at meetings, taken together (in these tracks, if any). */
+  private async cohortAttendance(
+    cohortIds: string[],
+    tracks: string[] | null,
+  ): Promise<Map<string, AttendanceTally>> {
+    const students = await this.db.student.findMany({
+      where: { cohortId: { in: cohortIds }, ...(tracks ? { trackId: { in: tracks } } : {}) },
+      select: { userId: true, cohortId: true },
+    });
+    const perUser = await this.attendance.perUser(students.map((student) => student.userId));
+    const perCohort = new Map<string, AttendanceTally>();
+    for (const student of students) {
+      const own = perUser.get(student.userId);
+      if (!own || !student.cohortId) continue;
+      const tally = perCohort.get(student.cohortId) ?? { attended: 0, marked: 0 };
+      tally.attended += own.attended;
+      tally.marked += own.marked;
+      perCohort.set(student.cohortId, tally);
+    }
+    return perCohort;
   }
 
   /** How many enrolments are a quarter, half, three quarters or fully through their milestones. */
@@ -348,24 +372,18 @@ export class ReportsService extends PrismaRepository {
     ];
   }
 
-  /** Attendance rate per week (Monday to Sunday, academy time) over the last eight weeks. */
+  /**
+   * Attendance rate per week (Monday to Sunday, academy time) over the last eight weeks, from
+   * the meetings that started in each week.
+   */
   private async attendanceTrend(scope: Scope) {
     const since = new Date(this.clock.now().getTime() - 56 * DAY_MS);
-    const rows = await this.db.$queryRaw<{ week: string; total: number; attended: number }[]>`
-      SELECT to_char(date_trunc('week', (r."session_date" AT TIME ZONE 'UTC') AT TIME ZONE ${this.timeZone}), 'YYYY-MM-DD') AS week,
-             COUNT(*)::int AS total,
-             COUNT(*) FILTER (WHERE r."status" IN ('PRESENT', 'LATE'))::int AS attended
-      FROM "attendance_records" r
-      JOIN "enrollments" e ON e."id" = r."enrollment_id"
-      JOIN "students" s ON s."id" = e."student_id"
-      WHERE r."session_date" >= ${since} AND r."session_date" <= ${this.clock.now()}
-        AND ${this.studentsSql(scope)}
-      GROUP BY 1
-      ORDER BY 1`;
+    const rows = await this.attendance.weekly(await this.userIds(scope), since, this.timeZone);
     return rows.map((row, index) => ({
       period: `Week ${index + 1}`,
       weekStart: row.week,
-      rate: percent(row.attended, row.total),
+      rate: percent(row.attended, row.marked),
+      records: row.marked,
     }));
   }
 
@@ -380,7 +398,7 @@ export class ReportsService extends PrismaRepository {
       JOIN "enrollments" e ON e."id" = p."enrollment_id"
       JOIN "students" s ON s."id" = e."student_id"
       WHERE p."score" IS NOT NULL AND ${this.studentsSql(scope)}`;
-    return GRADES.map(({ grade, color, key }) => ({ grade, count: rows[0]?.[key] ?? 0, color }));
+    return GRADES.map(({ grade, key }) => ({ grade, count: rows[0]?.[key] ?? 0 }));
   }
 
   /** Average score and pass rate for each milestone that has been marked (fifty at most). */

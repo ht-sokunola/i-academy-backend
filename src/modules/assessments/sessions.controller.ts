@@ -135,4 +135,13 @@ export class SessionsController {
   myAssignments(@Query() query: MyAssignmentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     return this.sessions.myAssignments(user, query);
   }
+
+  // Two segments, so it cannot be read as `assessments/:id`; that controller is also
+  // registered after this one.
+  @Authenticated()
+  @Get('my-assignments/:id')
+  @ApiOperation({ summary: 'One assessment assigned to the signed-in person' })
+  myAssignment(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.sessions.myAssignment(user, id);
+  }
 }

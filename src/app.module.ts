@@ -16,6 +16,7 @@ import { AssessmentsModule } from './modules/assessments/assessments.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { ApplicationsModule } from './modules/applications/applications.module';
+import { CertificatesModule } from './modules/certificates/certificates.module';
 import { CohortsModule } from './modules/cohorts/cohorts.module';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard';
 import { RolePermissionsModule } from './modules/role-permissions/role-permissions.module';
@@ -27,6 +28,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { ReportsModule } from './modules/reports/reports.module';
 import { ResourcesModule } from './modules/resources/resources.module';
 import { StudentsModule } from './modules/students/students.module';
+import { SystemModule } from './modules/system/system.module';
 import { TracksModule } from './modules/tracks/tracks.module';
 import { TutorsModule } from './modules/tutors/tutors.module';
 import { UsersModule } from './modules/users/users.module';
@@ -47,6 +49,7 @@ import { UsersModule } from './modules/users/users.module';
     RolePermissionsModule,
     TracksModule,
     CohortsModule,
+    CertificatesModule,
     ApplicationFormsModule,
     ApplicationsModule,
     DashboardModule,
@@ -59,6 +62,7 @@ import { UsersModule } from './modules/users/users.module';
     TutorsModule,
     AssessmentsModule,
     DocumentsModule,
+    SystemModule,
   ],
   providers: [
     { provide: APP_GUARD, useExisting: JwtAuthGuard },

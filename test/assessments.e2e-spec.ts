@@ -367,6 +367,53 @@ describe('Assessments', () => {
   });
 
   describe('a student taking an assessment', () => {
+    it('gives one of their own assignments by id, and not someone else’s', async () => {
+      const assessmentId = await generated();
+      const learner = await student();
+      const other = await student();
+      const distributionId = await published(assessmentId);
+
+      const mine = await api()
+        .get('/api/v1/assessments/my-assignments')
+        .set(as(learner))
+        .expect(200);
+      const row = mine.body.data.assignments[0];
+      const one = await api()
+        .get(`/api/v1/assessments/my-assignments/${row.assignment_id}`)
+        .set(as(learner))
+        .expect(200);
+      // The same row the list gives.
+      expect(one.body.data).toEqual(row);
+      expect(one.body.data).toMatchObject({
+        distribution_id: distributionId,
+        assessment_id: assessmentId,
+        status: 'ASSIGNED',
+        passing_score: 50,
+      });
+
+      // Someone else's, one that does not exist and a signed-out caller.
+      const theirs = await api()
+        .get(`/api/v1/assessments/my-assignments/${row.assignment_id}`)
+        .set(as(other));
+      expect(theirs.status).toBe(404);
+      // Staff have no back door here either: it is the caller's own assignments only.
+      await api()
+        .get(`/api/v1/assessments/my-assignments/${row.assignment_id}`)
+        .set(as(admin))
+        .expect(404);
+      await api()
+        .get('/api/v1/assessments/my-assignments/0190a000-0000-7000-8000-000000000000')
+        .set(as(learner))
+        .expect(404);
+      await api().get('/api/v1/assessments/my-assignments/not-an-id').set(as(learner)).expect(400);
+      await api().get(`/api/v1/assessments/my-assignments/${row.assignment_id}`).expect(401);
+
+      // The neighbouring routes still answer as themselves.
+      await api().get('/api/v1/assessments/my-assignments').set(as(other)).expect(200);
+      await api().get(`/api/v1/assessments/${assessmentId}`).set(as(admin)).expect(200);
+      await api().get(`/api/v1/assessments/${assessmentId}/scores`).set(as(admin)).expect(200);
+    });
+
     it('starts, saves, resumes, submits and is marked', async () => {
       const assessmentId = await generated();
       const learner = await student();

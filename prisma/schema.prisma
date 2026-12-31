@@ -39,6 +39,8 @@ model User {
   notificationsCreated   Notification[]
   notificationsReceived  NotificationRecipient[]
   notificationPreference NotificationPreference?
+  certificatesIssued     Certificate[]           @relation("CertificateIssuer")
+  certificatesRevoked    Certificate[]           @relation("CertificateRevoker")
 
   @@map("users")
 }
@@ -86,6 +88,8 @@ model Application {
   reviewer              User?                  @relation("ApplicationReviewer", fields: [reviewerId], references: [id])
   assessmentAssignments AssessmentAssignment[]
   notices               ApplicationNotice[]
+  /// The student record made when this application's offer was accepted.
+  student               Student?
 
   @@index([status])
   @@index([cohortId])
@@ -148,14 +152,18 @@ model Student {
   trackId           String?            @map("track_id") @db.Uuid
   graduationDate    DateTime?          @map("graduation_date")
   extras            Json?
+  /// The application this student came from. Null for students added by hand or imported.
+  applicationId     String?            @unique @map("application_id") @db.Uuid
   createdAt         DateTime           @default(now()) @map("created_at")
   updatedAt         DateTime           @updatedAt @map("updated_at")
   emergencyContacts EmergencyContact[]
   enrollments       Enrollment[]
   documents         StudentDocument[]
+  certificates      Certificate[]
   user              User               @relation(fields: [userId], references: [id])
   cohort            Cohort?            @relation(fields: [cohortId], references: [id])
   track             Track?             @relation(fields: [trackId], references: [id])
+  application       Application?       @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
   @@index([cohortId])
   @@index([trackId])
@@ -383,6 +391,7 @@ model Track {
   resources               Resource[]
   assessments             Assessment[]
   assessmentDistributions AssessmentDistribution[]
+  certificates            Certificate[]
 
   @@index([status])
   @@map("tracks")
@@ -411,6 +420,7 @@ model Cohort {
   assessments             Assessment[]
   assessmentDistributions AssessmentDistribution[]
   notifications           Notification[]
+  certificates            Certificate[]
 
   @@index([status])
   @@index([applicationFormId])
@@ -1037,7 +1047,7 @@ model NotificationRecipient {
   @@map("notification_recipients")
 }
 
-/// How a person wants to be reached. Stored for every channel; only the in-app inbox exists.
+/// Which optional emails a person gets; see NotificationPolicy for what each switch governs.
 model NotificationPreference {
   userId             String   @id @map("user_id") @db.Uuid
   emailNotifications Boolean  @default(true) @map("email_notifications")
@@ -1184,4 +1194,48 @@ model DocumentVerification {
   @@index([status, queuedAt])
   @@index([createdAt])
   @@map("document_verifications")
+}
+
+enum CertificateStatus {
+  ISSUED
+  REVOKED
+}
+
+/// A graduate's certificate for completing one track in one cohort. A student has at most one
+/// ISSUED certificate per cohort and track: the partial unique index
+/// `certificates_one_live_per_student_cohort_track` in the migration enforces it (Prisma cannot
+/// express a partial index here). Serial numbers come from the sequence `certificate_serial_seq`.
+model Certificate {
+  id            String            @id @db.Uuid
+  /// What a verifier types or scans: 12 characters, random, unguessable.
+  code          String            @unique @db.VarChar(16)
+  /// The human reference printed on the certificate: HTA-CERT-2026-000123.
+  serial        String            @unique @db.VarChar(32)
+  studentId     String            @map("student_id") @db.Uuid
+  cohortId      String            @map("cohort_id") @db.Uuid
+  trackId       String            @map("track_id") @db.Uuid
+  /// The names as printed, copied when it was issued so a later rename changes nothing.
+  recipientName String            @map("recipient_name") @db.VarChar(200)
+  trackName     String            @map("track_name") @db.VarChar(200)
+  cohortName    String            @map("cohort_name") @db.VarChar(200)
+  title         String            @db.VarChar(120)
+  status        CertificateStatus @default(ISSUED)
+  issuedAt      DateTime          @map("issued_at")
+  issuedById    String            @map("issued_by_id") @db.Uuid
+  revokedAt     DateTime?         @map("revoked_at")
+  revokedById   String?           @map("revoked_by_id") @db.Uuid
+  revokedReason String?           @map("revoked_reason") @db.VarChar(500)
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+
+  student   Student @relation(fields: [studentId], references: [id])
+  cohort    Cohort  @relation(fields: [cohortId], references: [id])
+  track     Track   @relation(fields: [trackId], references: [id])
+  issuedBy  User    @relation("CertificateIssuer", fields: [issuedById], references: [id])
+  revokedBy User?   @relation("CertificateRevoker", fields: [revokedById], references: [id])
+
+  @@index([studentId])
+  @@index([cohortId, trackId])
+  @@index([status, issuedAt])
+  @@map("certificates")
 }

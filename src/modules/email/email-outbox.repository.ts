@@ -17,6 +17,30 @@ export class EmailOutboxRepository extends PrismaRepository {
     return this.db.emailOutbox.create({ data, select: { id: true } });
   }
 
+  /** Inserts unless a row with this id exists. Returns whether it was written. */
+  async insertOnce(data: {
+    id: string;
+    templateKey: string;
+    toEmail: string;
+    subject: string;
+    userId?: string | null;
+    payloadEnc: string;
+    queuedAt: Date;
+  }): Promise<boolean> {
+    const made = await this.db.emailOutbox.createMany({ data: [data], skipDuplicates: true });
+    return made.count === 1;
+  }
+
+  /** Which of these ids are already in the outbox, whatever became of them. */
+  async existing(ids: readonly string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set();
+    const rows = await this.db.emailOutbox.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true },
+    });
+    return new Set(rows.map((row) => row.id));
+  }
+
   findById(id: string) {
     return this.db.emailOutbox.findUnique({ where: { id } });
   }

@@ -92,6 +92,53 @@ describe('Students', () => {
 
   const api = () => request(ctx.http);
   const as = (user: TestUser) => auth(user.token);
+
+  let sessions = 0;
+  /**
+   * A meeting on the given day (an hour from 09:00 UTC) with these people invited and marked:
+   * true present, false absent, null not marked yet.
+   */
+  const session = async (
+    day: string,
+    marks: [TestUser, boolean | null][],
+    overrides: { status?: string; title?: string } = {},
+  ) => {
+    sessions += 1;
+    const at = new Date(`${day}T09:00:00.000Z`);
+    return ctx.prisma.meeting.create({
+      data: {
+        id: `0190c000-0000-7000-8000-${String(sessions).padStart(12, '0')}`,
+        title: overrides.title ?? `Class on ${day}`,
+        meetingType: 'scheduled',
+        status: overrides.status ?? 'scheduled',
+        startTime: at,
+        endTime: new Date(at.getTime() + 3_600_000),
+        timezone: 'Africa/Lagos',
+        provider: 'zoom',
+        providerMeetingId: `z-${sessions}`,
+        joinUrl: 'https://zoom.example/j/1',
+        cohortId,
+        organizerId: tutor.id,
+        organizerEmail: tutor.email,
+        organizerName: 'Tutor',
+        createdAt: at,
+        updatedAt: at,
+        participants: {
+          create: [
+            { email: tutor.email, userId: tutor.id, role: 'organizer', attended: true },
+            ...marks.map(([user, attended]) => ({
+              email: user.email,
+              userId: user.id,
+              role: 'attendee',
+              attended,
+              joinTime: attended ? at : null,
+              leaveTime: attended ? new Date(at.getTime() + 3_000_000) : null,
+            })),
+          ],
+        },
+      },
+    });
+  };
   const url = (id: string, rest = '') => `/api/v1/students/${id}${rest}`;
 
   describe('reading', () => {
@@ -123,6 +170,163 @@ describe('Students', () => {
       await api().get('/api/v1/students').expect(401);
     });
 
+    it('exports every matching student as flat rows, in the caller’s scope', async () => {
+      const all = await api().get('/api/v1/students/export').set(as(admin)).expect(200);
+      expect(all.body.data).toMatchObject({ total: 2, limit: 5000, truncated: false });
+      expect(all.body.data.students).toHaveLength(2);
+      expect(all.body.data.students.find((row: { id: string }) => row.id === adaId)).toEqual({
+        id: adaId,
+        studentNumber: expect.stringContaining('STU-'),
+        firstName: 'Kemi',
+        lastName: 'Adebayo',
+        email: 'ada@example.com',
+        phone: null,
+        status: 'ENROLLED',
+        cohort: 'Cohort 7',
+        track: 'Cybersecurity',
+        enrollmentDate: expect.any(String),
+      });
+
+      // The list's filters and search, without its paging.
+      const filtered = await api()
+        .get(`/api/v1/students/export?status=ONBOARDING&cohortId=${cohortId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(filtered.body.data.students.map((row: { id: string }) => row.id)).toEqual([bolaId]);
+      const found = await api()
+        .get('/api/v1/students/export?search=BOLA@')
+        .set(as(admin))
+        .expect(200);
+      expect(found.body.data.total).toBe(1);
+      await api().get('/api/v1/students/export?limit=10').set(as(admin)).expect(400);
+
+      // A tutor gets the students on their tracks, even when asking for another track.
+      const taught = await api().get('/api/v1/students/export').set(as(tutor)).expect(200);
+      expect(taught.body.data.students.map((row: { id: string }) => row.id)).toEqual([adaId]);
+      const other = await api()
+        .get(`/api/v1/students/export?trackId=${cloud}`)
+        .set(as(tutor))
+        .expect(200);
+      expect(other.body.data).toMatchObject({ students: [], total: 0 });
+
+      await api().get('/api/v1/students/export').set(as(ada)).expect(403);
+      await api().get('/api/v1/students/export').expect(401);
+    });
+
+    it('records each export in the audit log: who, the filters and how many rows, never the rows', async () => {
+      await ctx.prisma.auditLog.deleteMany();
+      await api().get('/api/v1/students').set(as(admin)).expect(200);
+      await api()
+        .get(`/api/v1/students/export?status=ONBOARDING&cohortId=${cohortId}&search=bola`)
+        .set(as(admin))
+        .expect(200);
+      await api().get('/api/v1/students/export').set(as(tutor)).expect(200);
+      // Refused exports hand nothing out, so they leave no row.
+      await api().get('/api/v1/students/export').set(as(ada)).expect(403);
+      await api().get('/api/v1/students/export?limit=10').set(as(admin)).expect(400);
+      // The row is written after the response has gone out.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      const rows = await ctx.prisma.auditLog.findMany({ orderBy: { createdAt: 'asc' } });
+      // Only the exports: listing students is an ordinary read.
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({
+        userId: admin.id,
+        userEmail: admin.email,
+        userRole: 'ADMIN',
+        method: 'GET',
+        statusCode: 200,
+        path: `/api/v1/students/export?rows=1&total=1&truncated=false&cohortId=${cohortId}&status=ONBOARDING&search=bola`,
+      });
+      expect(rows[1]).toMatchObject({
+        userId: tutor.id,
+        userRole: 'TUTOR',
+        path: '/api/v1/students/export?rows=1&total=1&truncated=false',
+      });
+      expect(JSON.stringify(rows)).not.toContain('bola@example.com');
+      expect(JSON.stringify(rows)).not.toContain('Adebayo');
+    });
+
+    it('stops an export at the limit and says there were more', async () => {
+      const extra = Array.from({ length: 5000 }, (_, index) => ({
+        id: `0190b000-0000-7000-8000-${String(index).padStart(12, '0')}`,
+        email: `bulk-${index}@example.com`,
+      }));
+      await ctx.prisma.user.createMany({
+        data: extra.map((user) => ({ ...user, passwordHash: '!none', role: Role.STUDENT })),
+      });
+      await ctx.prisma.student.createMany({
+        data: extra.map((user, index) => ({
+          userId: user.id,
+          studentNumber: `BULK-${index}`,
+          enrollmentDate: new Date('2027-01-01'),
+          cohortId,
+          trackId: cloud,
+        })),
+      });
+
+      await ctx.prisma.auditLog.deleteMany();
+      const capped = await api().get('/api/v1/students/export').set(as(admin)).expect(200);
+      expect(capped.body.data).toMatchObject({ total: 5002, limit: 5000, truncated: true });
+      expect(capped.body.data.students).toHaveLength(5000);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await ctx.prisma.auditLog.findMany({ select: { path: true } })).toEqual([
+        { path: '/api/v1/students/export?rows=5000&total=5002&truncated=true' },
+      ]);
+      // Narrowing the filters brings the rest within reach.
+      const narrowed = await api()
+        .get(`/api/v1/students/export?trackId=${cyber}`)
+        .set(as(admin))
+        .expect(200);
+      expect(narrowed.body.data).toMatchObject({ total: 1, truncated: false });
+    });
+
+    it('gives the averages for the listed students, and none when nothing is recorded', async () => {
+      const empty = await api().get('/api/v1/students').set(as(admin)).expect(200);
+      expect(empty.body.averages).toEqual({
+        attendanceRate: null,
+        attendanceRecords: 0,
+        averageScore: null,
+        scoreRecords: 0,
+      });
+
+      // Attendance comes from meetings: Ada was at two of the three she was marked for.
+      await session('2027-01-12', [[ada, true]]);
+      await session('2027-01-13', [[ada, true]]);
+      await session('2027-01-14', [[ada, false]]);
+      // None of these count: not marked yet, cancelled, not over yet, and the organiser's own
+      // place in every one of them.
+      await session('2027-01-15', [[ada, null]]);
+      await session('2027-01-16', [[ada, false]], { status: 'cancelled' });
+      await session('2027-01-25', [[ada, false]]);
+      // The old course register is not read any more.
+      await ctx.prisma.attendanceRecord.create({
+        data: { enrollmentId, sessionDate: new Date('2027-01-12'), status: 'ABSENT' },
+      });
+      await ctx.prisma.progressSnapshot.createMany({
+        data: [
+          { enrollmentId, milestone: 'Week 1', status: 'COMPLETED', score: 80 },
+          { enrollmentId, milestone: 'Week 2', status: 'COMPLETED', score: 65 },
+          { enrollmentId, milestone: 'Week 3', status: 'IN_PROGRESS' },
+        ],
+      });
+      const all = await api().get('/api/v1/students').set(as(admin)).expect(200);
+      expect(all.body.averages).toEqual({
+        attendanceRate: 66.7,
+        attendanceRecords: 3,
+        averageScore: 72.5,
+        scoreRecords: 2,
+      });
+      // The cohort and track filter narrows them; the status filter and the search do not.
+      const cloudOnly = await api()
+        .get(`/api/v1/students?trackId=${cloud}`)
+        .set(as(admin))
+        .expect(200);
+      expect(cloudOnly.body.averages).toMatchObject({ attendanceRate: null, scoreRecords: 0 });
+      const taught = await api().get('/api/v1/students').set(as(tutor)).expect(200);
+      expect(taught.body.averages).toMatchObject({ attendanceRate: 66.7, averageScore: 72.5 });
+    });
+
     it('opens a student to admins, their teachers and themselves, by either id', async () => {
       const byId = await api().get(url(adaId)).set(as(admin)).expect(200);
       const byUser = await api().get(url(ada.id)).set(as(ada)).expect(200);
@@ -133,6 +337,8 @@ describe('Students', () => {
         track: { name: 'Cybersecurity' },
         emergencyContacts: [],
         documents: [],
+        // Not made from an application.
+        applicationId: null,
       });
 
       await api().get(url(adaId)).set(as(tutor)).expect(200);
@@ -396,50 +602,78 @@ describe('Students', () => {
   });
 
   describe('attendance and progress', () => {
-    it('is recorded by the student’s teachers and read by the student', async () => {
-      const attendance = {
-        enrollmentId,
-        sessionDate: '2027-03-02',
-        status: 'PRESENT',
-        notes: 'On time',
-      };
-      const created = await api()
-        .post(url(adaId, '/attendance'))
-        .set(as(tutor))
-        .send(attendance)
-        .expect(201);
-      expect(created.body.data).toMatchObject({
-        status: 'PRESENT',
-        notes: 'On time',
-        sessionDate: '2027-03-02T00:00:00.000Z',
-        enrollment: { id: enrollmentId, course: { code: 'SEC101' } },
-      });
-      const twice = await api()
+    it('reads a student’s attendance from the meetings they were marked at', async () => {
+      const first = await session('2027-01-12', [
+        [ada, true],
+        [bola, false],
+      ]);
+      const second = await session('2027-01-13', [[ada, false]]);
+      await session('2027-01-14', [[ada, null]]);
+      await session('2027-01-15', [[ada, true]], { status: 'cancelled' });
+      await session('2027-01-25', [[ada, true]]);
+
+      const mine = await api().get(url(ada.id, '/attendance')).set(as(ada)).expect(200);
+      // Newest first; the unmarked, cancelled and future meetings are not on the register.
+      expect(mine.body.data).toEqual([
+        {
+          id: second.id,
+          meetingId: second.id,
+          title: 'Class on 2027-01-13',
+          sessionDate: '2027-01-13T09:00:00.000Z',
+          endTime: '2027-01-13T10:00:00.000Z',
+          timezone: 'Africa/Lagos',
+          status: 'ABSENT',
+          joinTime: null,
+          leaveTime: null,
+        },
+        {
+          id: first.id,
+          meetingId: first.id,
+          title: 'Class on 2027-01-12',
+          sessionDate: '2027-01-12T09:00:00.000Z',
+          endTime: '2027-01-12T10:00:00.000Z',
+          timezone: 'Africa/Lagos',
+          status: 'PRESENT',
+          joinTime: '2027-01-12T09:00:00.000Z',
+          leaveTime: '2027-01-12T09:50:00.000Z',
+        },
+      ]);
+      expect(mine.body.pagination).toMatchObject({ total: 2 });
+
+      const count = async (status: string) =>
+        (
+          await api()
+            .get(url(ada.id, `/attendance?status=${status}&limit=1`))
+            .set(as(ada))
+        ).body.pagination.total as number;
+      expect(await count('PRESENT')).toBe(1);
+      expect(await count('ABSENT')).toBe(1);
+      // Meetings mark present or absent, nothing else.
+      expect(await count('LATE')).toBe(0);
+      expect(await count('EXCUSED')).toBe(0);
+      await api().get(url(ada.id, '/attendance?status=nope')).set(as(ada)).expect(400);
+
+      // Who may read it is unchanged: the student, their teachers and admins.
+      const forTutor = await api().get(url(adaId, '/attendance')).set(as(tutor)).expect(200);
+      expect(forTutor.body.pagination.total).toBe(2);
+      const forAdmin = await api().get(url(bolaId, '/attendance')).set(as(admin)).expect(200);
+      expect(forAdmin.body.data.map((row: { status: string }) => row.status)).toEqual(['ABSENT']);
+      await api().get(url(adaId, '/attendance')).set(as(bola)).expect(404);
+      await api().get(url(bolaId, '/attendance')).set(as(tutor)).expect(404);
+    });
+
+    it('no longer takes entries for the old course register', async () => {
+      // Attendance is marked on the meeting. The two routes that wrote the old register are gone.
+      await api()
         .post(url(adaId, '/attendance'))
         .set(as(admin))
-        .send(attendance)
-        .expect(409);
-      expect(twice.body.field).toBe('sessionDate');
-      await api().post(url(bolaId, '/attendance')).set(as(admin)).send(attendance).expect(400);
-      await api().post(url(bolaId, '/attendance')).set(as(tutor)).send(attendance).expect(404);
-      await api().post(url(ada.id, '/attendance')).set(as(ada)).send(attendance).expect(403);
-
-      const changed = await api()
-        .patch(url(adaId, `/attendance/${created.body.data.id}`))
-        .set(as(tutor))
-        .send({ status: 'LATE', notes: null })
-        .expect(200);
-      expect(changed.body.data).toMatchObject({ status: 'LATE', notes: null });
+        .send({ enrollmentId, sessionDate: '2027-03-02', status: 'PRESENT' })
+        .expect(404);
       await api()
-        .patch(url(bolaId, `/attendance/${created.body.data.id}`))
+        .patch(url(adaId, `/attendance/${enrollmentId}`))
         .set(as(admin))
         .send({ status: 'ABSENT' })
         .expect(404);
-
-      const mine = await api().get(url(ada.id, '/attendance?status=LATE')).set(as(ada)).expect(200);
-      expect(mine.body.data).toHaveLength(1);
-      expect(mine.body.pagination.total).toBe(1);
-      await api().get(url(adaId, '/attendance')).set(as(bola)).expect(404);
     });
 
     it('tracks milestones with scores', async () => {

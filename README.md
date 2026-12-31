@@ -24,6 +24,30 @@ pnpm start:worker:dev          # worker: emails, assessment generation (second t
 - Sent emails: http://localhost:8025 (Mailpit)
 - Health: `GET /health/live`, `GET /health/ready`
 
+## Demo data
+
+For a local database only: accounts for every role, two cohorts, three tracks, 24 students,
+applications at each stage, meetings with attendance, an assessment with attempts, resources,
+notifications and the course records the reports read.
+
+```bash
+SEED_DEMO=true pnpm seed:demo            # creates what is missing; running it again changes nothing
+SEED_DEMO=true pnpm seed:demo --remove   # takes it all out again
+```
+
+- It writes to `DATABASE_URL` and prints the host and database name first. It refuses to run
+  when `NODE_ENV=production` or without `SEED_DEMO=true`.
+- Accounts are `demo.admin@`, `demo.trainer@`, `demo.tutor@`, `demo.tutor2@`, `demo.student@` and
+  `demo.student02@` to `demo.student24@example.com`. A `demo.superadmin@` is made only when the
+  database has no super admin. They share one password: `SEED_DEMO_PASSWORD` if set, otherwise
+  a random one printed once at the end. To change it, remove and seed again.
+- Dates are set from the day it runs. To bring old demo data up to date, remove and seed again.
+- `--remove` deletes those accounts, the "Seeded Demo Cohort" cohorts, the "(seeded demo)"
+  tracks and whatever was made by a demo account or inside those cohorts since. If data that
+  is not demo data still points at them, it stops, says what, and removes nothing.
+- It sends no email and calls no meeting or AI provider. Seeded meetings have the provider
+  `none` and a placeholder link.
+
 ## Checks
 
 ```bash

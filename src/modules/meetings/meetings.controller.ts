@@ -19,9 +19,11 @@ import {
   STAFF_ROLES,
 } from '../../common/decorators/roles.decorator';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { Role } from '../../generated/prisma/enums';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   AddParticipantDto,
+  AttendanceOverviewQueryDto,
   AttendanceSettingsDto,
   CancelMeetingQueryDto,
   CreateMeetingDto,
@@ -38,7 +40,8 @@ import { MeetingsService } from './meetings.service';
 export class MeetingsController {
   constructor(private readonly meetings: MeetingsService) {}
 
-  // ── Provider setup (admins) ────────────────────────────────────────────────
+  // ── Provider setup ─────────────────────────────────────────────────────────
+  // Admins can see which provider is in use; only the super admin can change meeting settings.
 
   @Roles(...ADMIN_ROLES)
   @Get('provider')
@@ -47,14 +50,14 @@ export class MeetingsController {
     return this.meetings.providerSettings();
   }
 
-  @Roles(...ADMIN_ROLES)
+  @Roles(Role.SUPER_ADMIN)
   @Put('provider')
   @ApiOperation({ summary: 'Choose Zoom, Google Meet or Teams, and save its credentials' })
   saveProvider(@Body() dto: ProviderSettingsDto, @CurrentUser() user: AuthenticatedUser) {
     return this.meetings.saveProviderSettings(dto, user);
   }
 
-  @Roles(...ADMIN_ROLES)
+  @Roles(Role.SUPER_ADMIN)
   @Post('provider/test')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Check the active provider’s saved credentials still work' })
@@ -71,7 +74,7 @@ export class MeetingsController {
     return this.meetings.globalSettings();
   }
 
-  @Roles(...ADMIN_ROLES)
+  @Roles(Role.SUPER_ADMIN)
   @Put('attendance-settings')
   @ApiOperation({ summary: 'Change the attendance rules for every meeting' })
   saveGlobalSettings(@Body() dto: AttendanceSettingsDto, @CurrentUser() user: AuthenticatedUser) {
@@ -144,6 +147,19 @@ export class MeetingsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.meetings.list(query, user, 'all', cohortId);
+  }
+
+  @Roles(...STAFF_ROLES)
+  @Get('attendance/overview')
+  @ApiOperation({
+    summary:
+      'Attendance across the meetings the caller may see: figures, who is below the minimum, and the sessions',
+  })
+  attendanceOverview(
+    @Query() query: AttendanceOverviewQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.meetings.attendanceOverview(query, user);
   }
 
   // ── One meeting ────────────────────────────────────────────────────────────

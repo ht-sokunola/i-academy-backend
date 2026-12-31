@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
-import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
+import { ADMIN_ROLES, STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
@@ -14,8 +14,11 @@ import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import { Role, StudentStatus } from '../../generated/prisma/enums';
+import { pagination } from '../../common/dto/pagination.dto';
+import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import type {
   AddParticipantDto,
+  AttendanceOverviewQueryDto,
   AttendanceSettingsDto,
   CreateMeetingDto,
   ListMeetingsQueryDto,
@@ -23,6 +26,12 @@ import type {
   ProviderSettingsDto,
   UpdateMeetingDto,
 } from './meetings.dto';
+import {
+  attendanceRate,
+  countedPlace,
+  DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE,
+  GLOBAL_ATTENDANCE_SCOPE,
+} from './meeting-attendance.service';
 import { Actor, MeetingMailer } from './meeting-mailer.service';
 import {
   AttendanceUnavailableError,
@@ -40,7 +49,7 @@ type MeetingRow = Prisma.MeetingGetPayload<{ include: typeof withPeople }>;
 type ParticipantRow = MeetingRow['participants'][number];
 type Scope = 'all' | 'mine' | 'upcoming';
 
-const GLOBAL = 'global';
+const GLOBAL = GLOBAL_ATTENDANCE_SCOPE;
 const COLUMN = { zoom: 'zoom', google_meet: 'googleMeet', teams: 'teams' } as const;
 const LABEL = { zoom: 'Zoom', google_meet: 'Google Meet', teams: 'Microsoft Teams' } as const;
 /** The parts of each provider's setup that are safe to show back to an admin. */
@@ -52,7 +61,13 @@ const VISIBLE: { [N in MeetingProviderName]: (keyof ProviderCredentials[N])[] } 
 
 export const DEFAULT_ATTENDANCE_SETTINGS = {
   min_attendance_duration_seconds: 300,
+  /** The share of ONE session someone must stay for to count as present at it. */
   min_attendance_percentage: 50,
+  /**
+   * The share of their marked sessions a student must attend across the course. Below it they
+   * are listed as below the minimum. Academy-wide: a meeting cannot override it.
+   */
+  course_min_attendance_percentage: DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE,
   late_join_threshold_minutes: 10,
   early_leave_threshold_minutes: 10,
   grace_period_minutes: 5,
@@ -310,6 +325,9 @@ export class MeetingsService extends PrismaRepository {
       track_id: meeting.trackId,
       is_recording_enabled: meeting.isRecordingEnabled,
       participants: withParticipants && runs ? meeting.participants.map(presentParticipant) : [],
+      // A student's own mark for this meeting, and only theirs: nobody else's is in the body.
+      // Null for staff, and for someone who can see the meeting but was not invited to it.
+      my_attendance: STAFF_ROLES.includes(user.role) ? null : ownAttendance(meeting, user),
       participant_count: meeting.participants.length,
       created_at: meeting.createdAt.toISOString(),
       updated_at: meeting.updatedAt.toISOString(),
@@ -632,7 +650,7 @@ export class MeetingsService extends PrismaRepository {
 
   async attendance(id: string, user: AuthenticatedUser) {
     const meeting = await this.findOwned(id, user);
-    const invited = meeting.participants.filter((person) => person.role !== 'organizer');
+    const invited = invitedTo(meeting);
     const attended = invited.filter((person) => person.attended).length;
     return {
       meeting_id: meeting.id,
@@ -642,7 +660,7 @@ export class MeetingsService extends PrismaRepository {
       meeting_duration_minutes: minutes(meeting.startTime, meeting.endTime),
       total_participant_count: invited.length,
       attended_count: attended,
-      attendance_rate: invited.length ? Math.round((attended / invited.length) * 100) : 0,
+      attendance_rate: rateOf(attended, invited.length) ?? 0,
       synced_at: null,
       sync_status: 'manual',
       records: invited.map(presentParticipant),
@@ -653,7 +671,7 @@ export class MeetingsService extends PrismaRepository {
     const meeting = await this.findOwned(id, user);
     const settings = await this.effectiveSettings(id);
     const length = minutes(meeting.startTime, meeting.endTime) || 1;
-    const invited = meeting.participants.filter((person) => person.role !== 'organizer');
+    const invited = invitedTo(meeting);
     const present = invited.filter((person) => person.attended);
     const stayed = present.map((person) =>
       person.joinTime && person.leaveTime ? minutes(person.joinTime, person.leaveTime) : length,
@@ -668,13 +686,229 @@ export class MeetingsService extends PrismaRepository {
       meeting_id: meeting.id,
       total_invited: invited.length,
       total_attended: present.length,
-      attendance_rate: invited.length ? Math.round((present.length / invited.length) * 100) : 0,
+      attendance_rate: rateOf(present.length, invited.length) ?? 0,
       average_attendance_minutes: Math.round(average),
       average_attendance_percentage: Math.min(100, Math.round((average / length) * 100)),
       fully_attended_count: full,
       partially_attended_count: present.length - full,
       absent_count: invited.length - present.length,
     };
+  }
+
+  /**
+   * Attendance across every meeting the caller may see: the figures for the page's tiles, the
+   * students whose attendance is below the minimum, and the sessions themselves, a page at a
+   * time. Cancelled meetings are left out. It reads the verdicts already saved on each
+   * participant (by hand, or judged from times); nothing is judged again here.
+   *
+   * `cohort_id` narrows everything. `search`, `state` and `period` narrow only the list.
+   */
+  async attendanceOverview(query: AttendanceOverviewQueryDto, user: AuthenticatedUser) {
+    const now = this.clock.now();
+    const scope: Prisma.MeetingWhereInput[] = [
+      await this.visibleTo(user),
+      { status: { not: 'cancelled' } },
+    ];
+    if (query.cohort_id) scope.push({ cohortId: query.cohort_id });
+    const ended: Prisma.MeetingWhereInput = { AND: [...scope, { endTime: { lte: now } }] };
+
+    // "Today" is each meeting's own calendar day, on the clock of its time zone.
+    const nearby = await this.db.meeting.findMany({
+      where: {
+        AND: [
+          ...scope,
+          { startTime: { gte: new Date(now.getTime() - DAY), lte: new Date(now.getTime() + DAY) } },
+        ],
+      },
+      select: { id: true, startTime: true, timezone: true },
+    });
+    const today = nearby
+      .filter(
+        (meeting) => dayIn(meeting.startTime, meeting.timezone) === dayIn(now, meeting.timezone),
+      )
+      .map((meeting) => meeting.id);
+
+    const filters = [...scope];
+    if (query.search) filters.push({ title: { contains: query.search, mode: 'insensitive' } });
+    if (query.state === 'upcoming') filters.push({ startTime: { gt: now } });
+    if (query.state === 'in_progress') {
+      filters.push({ startTime: { lte: now }, endTime: { gt: now } });
+    }
+    if (query.state === 'needs_entry') {
+      filters.push({ endTime: { lte: now }, participants: { some: UNMARKED } });
+    }
+    if (query.state === 'recorded') {
+      filters.push({ endTime: { lte: now }, participants: { none: UNMARKED } });
+    }
+    if (query.period === 'today') filters.push({ id: { in: today } });
+    if (query.period === 'week')
+      filters.push({ startTime: { gte: new Date(now.getTime() - 7 * DAY) } });
+    const where = { AND: filters };
+
+    const [rows, total, needingEntry, marks, inScope, settings] = await Promise.all([
+      this.db.meeting.findMany({
+        where,
+        include: withPeople,
+        orderBy: [{ startTime: 'desc' }, { id: 'desc' }],
+        skip: query.skip,
+        take: query.limit,
+      }),
+      this.db.meeting.count({ where }),
+      this.db.meeting.count({ where: { AND: [ended, { participants: { some: UNMARKED } }] } }),
+      // One row per person and verdict, over meetings that have ended.
+      this.db.meetingParticipant.groupBy({
+        by: ['userId', 'attended'],
+        where: { AND: [countedPlace(now), { meeting: { AND: scope } }] },
+        _count: { _all: true },
+      }),
+      this.db.meeting.findMany({
+        where: { AND: [...scope, { cohortId: { not: null } }] },
+        distinct: ['cohortId'],
+        select: { cohortId: true },
+      }),
+      this.effectiveSettings(),
+    ]);
+
+    let marked = 0;
+    let attended = 0;
+    const perPerson = new Map<string, { marked: number; attended: number }>();
+    for (const row of marks) {
+      const count = row._count._all;
+      marked += count;
+      if (row.attended) attended += count;
+      if (!row.userId) continue;
+      const tally = perPerson.get(row.userId) ?? { marked: 0, attended: 0 };
+      tally.marked += count;
+      if (row.attended) tally.attended += count;
+      perPerson.set(row.userId, tally);
+    }
+
+    // The course-level minimum: someone is below it when they attended a smaller share of the
+    // sessions they have a verdict for. Not `min_attendance_percentage`, which is how much of
+    // one session someone must stay for.
+    const threshold = settings.course_min_attendance_percentage;
+    const below = [...perPerson].filter(
+      ([, tally]) => (rateOf(tally.attended, tally.marked) ?? 100) < threshold,
+    );
+    const students = below.length
+      ? await this.db.student.findMany({
+          where: { userId: { in: below.map(([userId]) => userId) } },
+          select: {
+            id: true,
+            userId: true,
+            cohortId: true,
+            cohort: { select: { name: true } },
+            user: { select: { email: true, profile: { select: NAME } } },
+          },
+        })
+      : [];
+    const atRisk = students
+      .map((student) => {
+        const tally = perPerson.get(student.userId)!;
+        return {
+          student_id: student.id,
+          user_id: student.userId,
+          first_name: student.user.profile?.firstName ?? null,
+          last_name: student.user.profile?.lastName ?? null,
+          email: student.user.email,
+          cohort_id: student.cohortId,
+          cohort_name: student.cohort?.name ?? null,
+          sessions_counted: tally.marked,
+          sessions_attended: tally.attended,
+          attendance_rate: rateOf(tally.attended, tally.marked) ?? 0,
+          last_attended_at: null as string | null,
+        };
+      })
+      .sort((a, b) => a.attendance_rate - b.attendance_rate || a.email.localeCompare(b.email));
+    const listed = atRisk.slice(0, AT_RISK_LIMIT);
+    if (listed.length) {
+      const last = await this.db.meetingParticipant.findMany({
+        where: {
+          userId: { in: listed.map((student) => student.user_id) },
+          attended: true,
+          meeting: ended,
+        },
+        select: { userId: true, meeting: { select: { startTime: true } } },
+      });
+      const latest = new Map<string, Date>();
+      for (const row of last) {
+        const known = latest.get(row.userId!);
+        if (!known || known < row.meeting.startTime) latest.set(row.userId!, row.meeting.startTime);
+      }
+      for (const student of listed) {
+        student.last_attended_at = latest.get(student.user_id)?.toISOString() ?? null;
+      }
+    }
+
+    const cohortIds = [
+      ...new Set([
+        ...inScope.map((meeting) => meeting.cohortId),
+        ...rows.map((meeting) => meeting.cohortId),
+      ]),
+    ].filter((id): id is string => id !== null);
+    const trackIds = [...new Set(rows.map((meeting) => meeting.trackId))].filter(
+      (id): id is string => id !== null,
+    );
+    const [cohorts, tracks] = await Promise.all([
+      cohortIds.length
+        ? this.db.cohort.findMany({
+            where: { id: { in: cohortIds } },
+            select: { id: true, name: true },
+            orderBy: { name: 'asc' },
+          })
+        : [],
+      trackIds.length
+        ? this.db.track.findMany({
+            where: { id: { in: trackIds } },
+            select: { id: true, name: true },
+          })
+        : [],
+    ]);
+    const cohortName = new Map(cohorts.map((cohort) => [cohort.id, cohort.name]));
+    const trackName = new Map(tracks.map((track) => [track.id, track.name]));
+
+    const sessions = rows.map((meeting) => {
+      const invited = invitedTo(meeting);
+      const present = invited.filter((person) => person.attended).length;
+      const unmarked = invited.filter((person) => person.attended === null).length;
+      const status = this.statusOf(meeting);
+      return {
+        id: meeting.id,
+        title: meeting.title,
+        start_time: meeting.startTime.toISOString(),
+        end_time: meeting.endTime.toISOString(),
+        timezone: meeting.timezone,
+        status,
+        // What the attendance register needs next, for a meeting that is over.
+        state: status === 'completed' ? (unmarked ? 'needs_entry' : 'recorded') : status,
+        cohort_id: meeting.cohortId,
+        cohort_name: meeting.cohortId ? (cohortName.get(meeting.cohortId) ?? null) : null,
+        track_id: meeting.trackId,
+        track_name: meeting.trackId ? (trackName.get(meeting.trackId) ?? null) : null,
+        organizer_name: meeting.organizerName,
+        expected_count: invited.length,
+        attended_count: present,
+        unmarked_count: unmarked,
+        // The same figure the meeting's own attendance gives; nothing to show before it starts.
+        attendance_rate: status === 'scheduled' ? null : rateOf(present, invited.length),
+        // Attendance is opened and marked by admins and the organiser.
+        can_manage: isAdmin(user) || meeting.organizerId === user.id,
+      };
+    });
+
+    return paged(sessions, pagination(query, total), {
+      stats: {
+        // Attended out of every place with a verdict, over meetings that have ended.
+        overall_attendance_rate: rateOf(attended, marked),
+        attended_count: attended,
+        marked_count: marked,
+        below_threshold_count: atRisk.length,
+        sessions_today: today.length,
+        sessions_needing_entry: needingEntry,
+      },
+      at_risk: { threshold, count: atRisk.length, students: listed },
+      cohorts,
+    });
   }
 
   /** Marks one person by hand. Times alone are judged against the attendance rules. */
@@ -803,7 +1037,13 @@ export class MeetingsService extends PrismaRepository {
     });
     const pick = (key: string) =>
       (rows.find((row) => row.scopeKey === key)?.values ?? {}) as Partial<AttendanceSettings>;
-    return { ...DEFAULT_ATTENDANCE_SETTINGS, ...pick(GLOBAL), ...(meetingId && pick(meetingId)) };
+    const global = { ...DEFAULT_ATTENDANCE_SETTINGS, ...pick(GLOBAL) };
+    return {
+      ...global,
+      ...(meetingId && pick(meetingId)),
+      // About the whole course, so always the academy's value, whatever a meeting has saved.
+      course_min_attendance_percentage: global.course_min_attendance_percentage,
+    };
   }
 
   private async presentSettings(scopeKey: string) {
@@ -829,10 +1069,13 @@ export class MeetingsService extends PrismaRepository {
   ) {
     const now = this.clock.now();
     const existing = await this.db.meetingAttendanceSetting.findUnique({ where: { scopeKey } });
-    const values = {
-      ...(existing?.values as object | undefined),
-      ...dto,
-    } as Prisma.InputJsonObject;
+    // Only the rules that were sent: the DTO carries every other one as undefined, which would
+    // otherwise wipe what is already saved.
+    const sent = Object.fromEntries(Object.entries(dto).filter(([, value]) => value !== undefined));
+    const values: Prisma.InputJsonObject = {
+      ...(existing?.values as Prisma.InputJsonObject | undefined),
+      ...sent,
+    };
     await this.db.meetingAttendanceSetting.upsert({
       where: { scopeKey },
       create: { scopeKey, values, createdById: user.id, createdAt: now, updatedAt: now },
@@ -856,12 +1099,48 @@ export class MeetingsService extends PrismaRepository {
 
   async saveMeetingSettings(id: string, dto: AttendanceSettingsDto, user: AuthenticatedUser) {
     await this.findOwned(id, user);
+    if (dto.course_min_attendance_percentage !== undefined) {
+      throw DomainError.validation(
+        'course_min_attendance_percentage',
+        'The course minimum is set for the whole academy, not for one meeting.',
+      );
+    }
     return this.saveSettings(id, dto, user);
   }
 
   async clearMeetingSettings(id: string, user: AuthenticatedUser): Promise<void> {
     await this.findOwned(id, user);
     await this.db.meetingAttendanceSetting.deleteMany({ where: { scopeKey: id } });
+  }
+}
+
+const DAY = 86_400_000;
+/** The most students the overview lists as below the minimum; the count is always the full one. */
+const AT_RISK_LIMIT = 100;
+/** An invited person nobody has marked yet. */
+const UNMARKED = {
+  role: { not: 'organizer' },
+  attended: null,
+} satisfies Prisma.MeetingParticipantWhereInput;
+
+/** Everyone expected at a meeting: the organiser runs it and is not counted. */
+const invitedTo = (meeting: { participants: ParticipantRow[] }) =>
+  meeting.participants.filter((person) => person.role !== 'organizer');
+
+/** A whole-number percentage; null when there is nothing to divide by. */
+const rateOf = attendanceRate;
+
+/** The calendar day of an instant on the clock of a time zone, as "2027-01-20". */
+function dayIn(instant: Date, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(instant);
+  } catch {
+    return instant.toISOString().slice(0, 10);
   }
 }
 
@@ -887,6 +1166,23 @@ function judge(
     seconds >= settings.min_attendance_duration_seconds &&
     (seconds / length) * 100 >= settings.min_attendance_percentage
   );
+}
+
+/** The viewer's own place at a meeting, if they have one. */
+function ownAttendance(meeting: { participants: ParticipantRow[] }, user: AuthenticatedUser) {
+  const email = user.email.toLowerCase();
+  const mine = meeting.participants.find(
+    (person) =>
+      person.role !== 'organizer' &&
+      (person.userId === user.id || person.email.toLowerCase() === email),
+  );
+  if (!mine) return null;
+  return {
+    status: mine.attended === null ? 'unmarked' : mine.attended ? 'present' : 'absent',
+    attended: mine.attended,
+    join_time: mine.joinTime?.toISOString() ?? null,
+    leave_time: mine.leaveTime?.toISOString() ?? null,
+  };
 }
 
 function presentParticipant(person: Omit<ParticipantRow, 'meetingId'>) {

@@ -24,6 +24,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",
     "keys:generate": "tsx scripts/generate-jwt-keys.ts",
+    "seed:demo": "tsx scripts/seed-demo/index.ts",
     "openapi:export": "nest build && node dist/openapi-export.js",
     "prebuild": "prisma generate"
   },
@@ -62,6 +63,7 @@
     "nodemailer": "10.1.7",
     "passport": "0.7.0",
     "passport-jwt": "4.0.1",
+    "pdfkit": "0.20.2",
     "pg": "8.23.1",
     "pino": "9.14.0",
     "pino-http": "10.5.0",
@@ -101,6 +103,7 @@
     "@types/node": "^22.20.5",
     "@types/nodemailer": "8.0.2",
     "@types/passport-jwt": "4.0.1",
+    "@types/pdfkit": "0.17.7",
     "@types/supertest": "7.2.1",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "10.1.8",

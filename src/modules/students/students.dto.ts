@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -43,6 +43,50 @@ export class ListStudentsQueryDto extends PageQueryDto {
   @IsString()
   @Length(2, 200)
   search?: string;
+}
+
+/** The list's filters without the paging: an export takes every matching student. */
+export class ExportStudentsQueryDto extends OmitType(ListStudentsQueryDto, [
+  'page',
+  'limit',
+  'skip',
+] as const) {}
+
+/** The list's filters without the status: only enrolled students can be at risk. */
+export class ListAtRiskStudentsQueryDto extends PageQueryDto {
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() cohortId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
+
+  @ApiPropertyOptional({ description: 'Student number, email or name (two characters or more)' })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @PlainText()
+  @IsString()
+  @Length(2, 200)
+  search?: string;
+}
+
+export class ExportedStudentDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() studentNumber!: string;
+  @ApiProperty({ nullable: true, type: String }) firstName!: string | null;
+  @ApiProperty({ nullable: true, type: String }) lastName!: string | null;
+  @ApiProperty() email!: string;
+  @ApiProperty({ nullable: true, type: String }) phone!: string | null;
+  @ApiProperty({ enum: StudentStatus, enumName: 'StudentStatus' }) status!: StudentStatus;
+  @ApiProperty({ nullable: true, type: String, description: 'The cohort’s name' })
+  cohort!: string | null;
+  @ApiProperty({ nullable: true, type: String, description: 'The track’s name' })
+  track!: string | null;
+  @ApiProperty() enrollmentDate!: string;
+}
+
+export class StudentExportDto {
+  @ApiProperty({ type: [ExportedStudentDto] }) students!: ExportedStudentDto[];
+  @ApiProperty({ description: 'How many students match, whatever the limit' }) total!: number;
+  @ApiProperty({ description: 'The most rows one export returns' }) limit!: number;
+  @ApiProperty({ description: 'True when more students match than were returned' })
+  truncated!: boolean;
 }
 
 export class StudentContactDto {
@@ -191,38 +235,15 @@ export class GenerateIdCardDto {
 }
 
 export class ListAttendanceQueryDto extends PageQueryDto {
-  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() enrollmentId?: string;
-
-  @ApiPropertyOptional({ enum: AttendanceStatus, enumName: 'AttendanceStatus' })
+  @ApiPropertyOptional({
+    enum: AttendanceStatus,
+    enumName: 'AttendanceStatus',
+    description:
+      'Meetings mark someone PRESENT or ABSENT only; LATE and EXCUSED are accepted and find nothing',
+  })
   @IsOptional()
   @IsEnum(AttendanceStatus)
   status?: AttendanceStatus;
-}
-
-export class CreateAttendanceDto {
-  @ApiProperty({ format: 'uuid' }) @IsUUID() enrollmentId!: string;
-  @ApiProperty() @Type(() => Date) @IsDate() sessionDate!: Date;
-
-  @ApiProperty({ enum: AttendanceStatus, enumName: 'AttendanceStatus' })
-  @IsEnum(AttendanceStatus)
-  status!: AttendanceStatus;
-
-  @ApiPropertyOptional() @IsOptional() @PlainText() @IsString() @MaxLength(1000) notes?: string;
-}
-
-export class UpdateAttendanceDto {
-  @ApiPropertyOptional({ enum: AttendanceStatus, enumName: 'AttendanceStatus' })
-  @IsOptional()
-  @IsEnum(AttendanceStatus)
-  status?: AttendanceStatus;
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
-  @ValidateIf((_, value) => value !== null)
-  @PlainText()
-  @IsString()
-  @MaxLength(1000)
-  notes?: string | null;
 }
 
 export class ListProgressQueryDto extends PageQueryDto {

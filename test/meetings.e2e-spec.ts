@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { CohortStatus, Role, StudentStatus, TrackStatus } from '../src/generated/prisma/enums';
 import { MeetingMailer } from '../src/modules/meetings/meeting-mailer.service';
+import { MeetingAttendance } from '../src/modules/meetings/meeting-attendance.service';
 import {
   auth,
   createTestApp,
@@ -14,6 +15,7 @@ import {
 
 describe('Meetings', () => {
   let ctx: TestContext;
+  let superAdmin: TestUser;
   let admin: TestUser;
   let tutor: TestUser;
   let ada: TestUser;
@@ -46,7 +48,7 @@ describe('Meetings', () => {
     client_secret: 'teams-secret',
     organizer_user_id: 'organiser',
   };
-  const choose = (body: Record<string, unknown>, user = admin) =>
+  const choose = (body: Record<string, unknown>, user = superAdmin) =>
     api().put('/api/v1/meetings/provider').set(as(user)).send(body);
   // The test clock stands at 2027-01-20 12:00 +01:00.
   const body = (overrides: Record<string, unknown> = {}) => ({
@@ -74,6 +76,7 @@ describe('Meetings', () => {
     await resetState(ctx);
     ctx.clock.set('2027-01-20T12:00:00+01:00');
     ctx.meetings.reset();
+    superAdmin = await createUser(ctx, Role.SUPER_ADMIN);
     admin = await createUser(ctx, Role.ADMIN);
     tutor = await createUser(ctx, Role.TUTOR);
     ada = await createUser(ctx, Role.STUDENT);
@@ -113,11 +116,15 @@ describe('Meetings', () => {
   });
 
   describe('provider setup', () => {
-    it('is for admins, checks credentials before saving, and never returns secrets', async () => {
+    it('is changed by the super admin only, checks credentials first, and never returns secrets', async () => {
       await api().get('/api/v1/meetings/provider').set(as(tutor)).expect(403);
       const empty = await api().get('/api/v1/meetings/provider').set(as(admin)).expect(200);
       expect(empty.body.data.provider).toBe('none');
       expect(empty.body.data.providers.zoom).toMatchObject({ configured: false, label: 'Zoom' });
+
+      // An admin can see the setup but not change or test it.
+      await choose({ provider: 'zoom', zoom }, admin).expect(403);
+      await api().post('/api/v1/meetings/provider/test').set(as(admin)).expect(403);
 
       // Choosing a provider with nothing saved for it asks for its credentials.
       const missing = await choose({ provider: 'teams' }).expect(400);
@@ -149,7 +156,10 @@ describe('Meetings', () => {
       const back = await choose({ provider: 'zoom' }).expect(200);
       expect(back.body.data).toMatchObject({ provider: 'zoom' });
       expect(back.body.data.providers.teams.configured).toBe(true);
-      const test = await api().post('/api/v1/meetings/provider/test').set(as(admin)).expect(200);
+      const test = await api()
+        .post('/api/v1/meetings/provider/test')
+        .set(as(superAdmin))
+        .expect(200);
       expect(test.body.data).toEqual({ provider: 'zoom', ok: true });
     });
   });
@@ -315,12 +325,60 @@ describe('Meetings', () => {
         .get('/api/v1/meetings/attendance-settings')
         .set(as(tutor))
         .expect(200);
-      expect(global.body.data).toMatchObject({ min_attendance_percentage: 50, is_default: true });
+      expect(global.body.data).toMatchObject({
+        min_attendance_percentage: 50,
+        course_min_attendance_percentage: 75,
+        is_default: true,
+      });
       await api()
         .put('/api/v1/meetings/attendance-settings')
         .set(as(tutor))
         .send({ min_attendance_percentage: 5 })
         .expect(403);
+      await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(admin))
+        .send({ min_attendance_percentage: 5 })
+        .expect(403);
+      const changed = await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ min_attendance_percentage: 60 })
+        .expect(200);
+      expect(changed.body.data).toMatchObject({ min_attendance_percentage: 60 });
+
+      // The course minimum is one figure for the academy: a meeting cannot carry its own, and
+      // a meeting's rules always show the academy's.
+      const perMeeting = await api()
+        .put(`/api/v1/meetings/attendance-settings/${meeting.id}`)
+        .set(as(admin))
+        .send({ course_min_attendance_percentage: 10 });
+      expect(perMeeting.status).toBe(400);
+      expect(perMeeting.body.field).toBe('course_min_attendance_percentage');
+      await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ course_min_attendance_percentage: 101 })
+        .expect(400);
+      const course = await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ course_min_attendance_percentage: 80 })
+        .expect(200);
+      // Saving one rule leaves the others as they were.
+      expect(course.body.data).toMatchObject({
+        course_min_attendance_percentage: 80,
+        min_attendance_percentage: 60,
+      });
+      const forMeeting = await api()
+        .get(`/api/v1/meetings/attendance-settings/${meeting.id}`)
+        .set(as(admin))
+        .expect(200);
+      expect(forMeeting.body.data).toMatchObject({
+        course_min_attendance_percentage: 80,
+        min_attendance_percentage: 10,
+        is_override: true,
+      });
       await api()
         .delete(`/api/v1/meetings/attendance-settings/${meeting.id}`)
         .set(as(admin))
@@ -390,6 +448,301 @@ describe('Meetings', () => {
         .set(as(admin))
         .expect(422);
       expect(sync.body.code).toBe('SERVICE_UNAVAILABLE');
+    });
+  });
+
+  describe('attendance overview', () => {
+    const overview = (user: TestUser, query = '') =>
+      api().get(`/api/v1/meetings/attendance/overview${query}`).set(as(user));
+    const mark = (user: TestUser, id: string, email: string, attended: boolean) =>
+      api()
+        .put(`/api/v1/meetings/${id}/attendance/${encodeURIComponent(email)}?attended=${attended}`)
+        .set(as(user))
+        .expect(200);
+    const titles = (response: { body: { data: { title: string }[] } }) =>
+      response.body.data.map((row) => row.title).sort();
+
+    it('gives staff the figures, who is below the minimum, and the sessions in their scope', async () => {
+      await choose({ provider: 'zoom', zoom }).expect(200);
+      // The clock stands at 12:00 in Lagos on 20 January.
+      const morning = await create(admin, {
+        title: 'Cyber morning',
+        start_time: '2027-01-20T13:00:00.000Z',
+        end_time: '2027-01-20T14:00:00.000Z',
+      });
+      await api()
+        .post(`/api/v1/meetings/${morning.id}/participants`)
+        .set(as(admin))
+        .send({ email: bola.email })
+        .expect(201);
+      const lab = await create(tutor, {
+        title: 'Cyber lab',
+        start_time: '2027-01-20T15:00:00.000Z',
+        end_time: '2027-01-20T16:00:00.000Z',
+      });
+      const cloudClass = await create(admin, { title: 'Cloud class', track_id: cloud });
+      const dropped = await create(admin, { title: 'Dropped' });
+      await api().delete(`/api/v1/meetings/${dropped.id}`).set(as(admin)).expect(200);
+
+      await overview(ada).expect(403);
+      await overview(admin, '?state=sometime').expect(400);
+
+      const before = await overview(admin).expect(200);
+      expect(titles(before)).toEqual(['Cloud class', 'Cyber lab', 'Cyber morning']);
+      expect(before.body.pagination).toMatchObject({ page: 1, total: 3 });
+      expect(before.body.stats).toEqual({
+        overall_attendance_rate: null,
+        attended_count: 0,
+        marked_count: 0,
+        below_threshold_count: 0,
+        sessions_today: 2,
+        sessions_needing_entry: 0,
+      });
+      expect(before.body.at_risk).toEqual({ threshold: 75, count: 0, students: [] });
+      expect(before.body.cohorts).toEqual([{ id: cohortId, name: 'Cohort 7' }]);
+      expect(before.body.data[0]).toMatchObject({
+        title: 'Cloud class',
+        state: 'scheduled',
+        attendance_rate: null,
+      });
+      expect(titles(await overview(admin, '?period=today').expect(200))).toEqual([
+        'Cyber lab',
+        'Cyber morning',
+      ]);
+
+      // A day later all three are over. The lab is never marked.
+      ctx.clock.set('2027-01-21T13:00:00+01:00');
+      await mark(admin, morning.id, ada.email, true);
+      await mark(admin, morning.id, bola.email, false);
+      await mark(admin, cloudClass.id, bola.email, false);
+
+      const after = await overview(admin).expect(200);
+      expect(after.body.stats).toEqual({
+        overall_attendance_rate: 33,
+        attended_count: 1,
+        marked_count: 3,
+        below_threshold_count: 1,
+        sessions_today: 1,
+        sessions_needing_entry: 1,
+      });
+      // Bola missed both; Ada's unmarked lab does not count against her.
+      expect(after.body.at_risk).toMatchObject({ threshold: 75, count: 1 });
+      expect(after.body.at_risk.students).toEqual([
+        expect.objectContaining({
+          user_id: bola.id,
+          email: bola.email,
+          cohort_name: 'Cohort 7',
+          sessions_counted: 2,
+          sessions_attended: 0,
+          attendance_rate: 0,
+          last_attended_at: null,
+        }),
+      ]);
+      const row = (title: string) =>
+        (after.body.data as { title: string }[]).find((entry) => entry.title === title);
+      expect(row('Cyber morning')).toMatchObject({
+        id: morning.id,
+        state: 'recorded',
+        status: 'completed',
+        cohort_name: 'Cohort 7',
+        track_name: 'Cybersecurity',
+        expected_count: 2,
+        attended_count: 1,
+        unmarked_count: 0,
+        attendance_rate: 50,
+        can_manage: true,
+      });
+      expect(row('Cyber lab')).toMatchObject({
+        state: 'needs_entry',
+        expected_count: 1,
+        attended_count: 0,
+        unmarked_count: 1,
+      });
+
+      expect(titles(await overview(admin, '?state=needs_entry').expect(200))).toEqual([
+        'Cyber lab',
+      ]);
+      expect(titles(await overview(admin, '?state=recorded').expect(200))).toEqual([
+        'Cloud class',
+        'Cyber morning',
+      ]);
+      expect(titles(await overview(admin, '?period=today').expect(200))).toEqual(['Cloud class']);
+      expect(titles(await overview(admin, '?search=lab').expect(200))).toEqual(['Cyber lab']);
+      const paged = await overview(admin, '?limit=1&page=2').expect(200);
+      expect(paged.body.data).toHaveLength(1);
+      expect(paged.body.pagination).toMatchObject({ page: 2, limit: 1, total: 3, totalPages: 3 });
+
+      // The tutor teaches cybersecurity: the cloud class and its marks are out of their sight.
+      const own = await overview(tutor).expect(200);
+      expect(titles(own)).toEqual(['Cyber lab', 'Cyber morning']);
+      expect(own.body.stats).toMatchObject({
+        overall_attendance_rate: 50,
+        marked_count: 2,
+        below_threshold_count: 1,
+        sessions_today: 0,
+        sessions_needing_entry: 1,
+      });
+      expect(own.body.at_risk.students[0]).toMatchObject({ user_id: bola.id, sessions_counted: 1 });
+      const mine = (title: string) =>
+        (own.body.data as { title: string; can_manage: boolean }[]).find(
+          (entry) => entry.title === title,
+        );
+      expect(mine('Cyber lab')?.can_manage).toBe(true);
+      expect(mine('Cyber morning')?.can_manage).toBe(false);
+
+      // Once Ada is marked present in the lab, she has a last attended date and stays clear.
+      await mark(tutor, lab.id, ada.email, true);
+      const marked = await overview(admin).expect(200);
+      expect(marked.body.stats).toMatchObject({
+        overall_attendance_rate: 50,
+        sessions_needing_entry: 0,
+        below_threshold_count: 1,
+      });
+
+      // How much of one session someone must stay for is a different rule: changing it moves
+      // nobody on or off the list.
+      await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ min_attendance_percentage: 0 })
+        .expect(200);
+      const unmoved = await overview(admin).expect(200);
+      expect(unmoved.body.at_risk).toMatchObject({ threshold: 75, count: 1 });
+
+      // Ada at one of her two sessions is 50%: under the course minimum of 75%.
+      await mark(tutor, lab.id, ada.email, false);
+      const slipped = await overview(admin).expect(200);
+      expect(slipped.body.stats.below_threshold_count).toBe(2);
+      expect(slipped.body.at_risk).toMatchObject({ threshold: 75, count: 2 });
+      expect(
+        slipped.body.at_risk.students.map(
+          (student: { user_id: string; attendance_rate: number }) => [
+            student.user_id,
+            student.attendance_rate,
+          ],
+        ),
+      ).toEqual([
+        [bola.id, 0],
+        [ada.id, 50],
+      ]);
+
+      // The course minimum comes from the global rules, and only the super admin changes it.
+      for (const user of [admin, tutor]) {
+        await api()
+          .put('/api/v1/meetings/attendance-settings')
+          .set(as(user))
+          .send({ course_min_attendance_percentage: 0 })
+          .expect(403);
+      }
+      await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ course_min_attendance_percentage: 50 })
+        .expect(200);
+      // Exactly at the minimum is not below it.
+      const eased = await overview(admin).expect(200);
+      expect(eased.body.at_risk).toMatchObject({ threshold: 50, count: 1 });
+      expect(eased.body.at_risk.students[0].user_id).toBe(bola.id);
+
+      await api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ course_min_attendance_percentage: 0 })
+        .expect(200);
+      const relaxed = await overview(admin).expect(200);
+      expect(relaxed.body.at_risk).toEqual({ threshold: 0, count: 0, students: [] });
+      expect(relaxed.body.stats.below_threshold_count).toBe(0);
+    });
+
+    it('shows a student their own mark on a meeting, and nobody else’s', async () => {
+      await choose({ provider: 'zoom', zoom }).expect(200);
+      const meeting = await create(admin, {
+        start_time: '2027-01-20T13:00:00.000Z',
+        end_time: '2027-01-20T14:00:00.000Z',
+      });
+      await api()
+        .post(`/api/v1/meetings/${meeting.id}/participants`)
+        .set(as(admin))
+        .send({ email: bola.email })
+        .expect(201);
+      const seenBy = async (user: TestUser) =>
+        (await api().get(`/api/v1/meetings/${meeting.id}`).set(as(user)).expect(200)).body.data as {
+          my_attendance: Record<string, unknown> | null;
+          participants: unknown[];
+        };
+
+      // Before anyone is marked.
+      expect((await seenBy(ada)).my_attendance).toEqual({
+        status: 'unmarked',
+        attended: null,
+        join_time: null,
+        leave_time: null,
+      });
+
+      ctx.clock.set('2027-01-21T13:00:00+01:00');
+      await api()
+        .put(
+          `/api/v1/meetings/${meeting.id}/attendance/${encodeURIComponent(ada.email)}` +
+            '?joined_at=2027-01-20T13:00:00.000Z&left_at=2027-01-20T13:55:00.000Z',
+        )
+        .set(as(admin))
+        .expect(200);
+      await mark(admin, meeting.id, bola.email, false);
+
+      const forAda = await seenBy(ada);
+      expect(forAda.my_attendance).toEqual({
+        status: 'present',
+        attended: true,
+        join_time: '2027-01-20T13:00:00.000Z',
+        leave_time: '2027-01-20T13:55:00.000Z',
+      });
+      // Her own mark is all she gets: no list of who else came, and nothing of Bola's.
+      expect(forAda.participants).toEqual([]);
+      expect(JSON.stringify(forAda)).not.toContain(bola.email);
+      const forBola = await seenBy(bola);
+      expect(forBola.my_attendance).toMatchObject({ status: 'absent', attended: false });
+      expect(JSON.stringify(forBola)).not.toContain(ada.email);
+
+      // The same on the lists a student reads.
+      const listed = await api().get('/api/v1/meetings/me').set(as(ada)).expect(200);
+      expect(listed.body.data.meetings[0].my_attendance).toMatchObject({ status: 'present' });
+      expect(listed.body.data.meetings[0].participants).toEqual([]);
+
+      // Staff read attendance from the register, not from here.
+      expect((await seenBy(admin)).my_attendance).toBeNull();
+      expect((await seenBy(tutor)).my_attendance).toBeNull();
+
+      // The shared count other modules read agrees with the overview.
+      const shared = ctx.app.get(MeetingAttendance);
+      expect(await shared.totals([ada.id, bola.id])).toEqual({ attended: 1, marked: 2 });
+      expect(Object.fromEntries(await shared.perUser([ada.id, bola.id]))).toEqual({
+        [ada.id]: { attended: 1, marked: 1 },
+        [bola.id]: { attended: 0, marked: 1 },
+      });
+      const figures = await overview(admin).expect(200);
+      expect(figures.body.stats).toMatchObject({ attended_count: 1, marked_count: 2 });
+    });
+
+    it('narrows the figures to one cohort', async () => {
+      await choose({ provider: 'zoom', zoom }).expect(200);
+      const meeting = await create(admin);
+      ctx.clock.set('2027-01-22T12:00:00+01:00');
+      await mark(admin, meeting.id, ada.email, false);
+
+      const other = '00000000-0000-4000-8000-000000000001';
+      const elsewhere = await overview(admin, `?cohort_id=${other}`).expect(200);
+      expect(elsewhere.body.data).toEqual([]);
+      expect(elsewhere.body.stats).toMatchObject({ marked_count: 0, below_threshold_count: 0 });
+      expect(elsewhere.body.cohorts).toEqual([]);
+
+      const here = await overview(admin, `?cohort_id=${cohortId}`).expect(200);
+      expect(here.body.stats).toMatchObject({ overall_attendance_rate: 0, marked_count: 1 });
+      expect(here.body.at_risk.students[0]).toMatchObject({
+        user_id: ada.id,
+        last_attended_at: null,
+      });
+      await mark(admin, meeting.id, ada.email, true);
+      expect((await overview(admin).expect(200)).body.at_risk.count).toBe(0);
     });
   });
 

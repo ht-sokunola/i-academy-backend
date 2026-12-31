@@ -140,6 +140,11 @@ export const documentsConfig = registerAs('documents', () => ({
   autoVerify: process.env.DOCUMENT_VERIFICATION_AUTO === 'true',
 }));
 
+export const notificationsConfig = registerAs('notifications', () => ({
+  /** How long before a meeting starts its reminder email goes out. 0 sends none. */
+  meetingReminderMinutes: Number(process.env.MEETING_REMINDER_MINUTES),
+}));
+
 export const allConfigs = [
   appConfig,
   dbConfig,
@@ -150,6 +155,7 @@ export const allConfigs = [
   storageConfig,
   assessmentConfig,
   documentsConfig,
+  notificationsConfig,
 ];
 
 export type AppConfig = ReturnType<typeof appConfig>;
@@ -161,3 +167,4 @@ export type EmailConfig = ReturnType<typeof emailConfig>;
 export type StorageConfig = ReturnType<typeof storageConfig>;
 export type AssessmentConfig = ReturnType<typeof assessmentConfig>;
 export type DocumentsConfig = ReturnType<typeof documentsConfig>;
+export type NotificationsConfig = ReturnType<typeof notificationsConfig>;

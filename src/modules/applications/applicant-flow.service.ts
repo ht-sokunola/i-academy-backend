@@ -158,6 +158,8 @@ export class ApplicantFlowService extends PrismaRepository {
         status: StudentStatus.ONBOARDING,
         cohortId: application.cohortId,
         trackId: application.trackId,
+        // Which application this student came from, so the two never need matching by email.
+        applicationId: application.id,
       },
     });
     await this.db.application.update({

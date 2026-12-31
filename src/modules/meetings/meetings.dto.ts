@@ -17,6 +17,7 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import { PageQueryDto } from '../../common/dto/pagination.dto';
 import { NormalizeEmail, PlainText, Trim } from '../../common/transformers';
 import { MEETING_PROVIDERS, MeetingProviderName } from './providers/meeting-provider';
 
@@ -232,6 +233,43 @@ export class MarkAttendanceQueryDto {
   @ApiPropertyOptional() @BlankToUndefined() @IsOptional() @IsDateString() left_at?: string;
 }
 
+export const ATTENDANCE_STATES = ['upcoming', 'in_progress', 'needs_entry', 'recorded'] as const;
+export const ATTENDANCE_PERIODS = ['today', 'week'] as const;
+
+export class AttendanceOverviewQueryDto extends PageQueryDto {
+  @ApiPropertyOptional({ description: 'Matches the meeting title' })
+  @BlankToUndefined()
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(200)
+  search?: string;
+
+  @ApiPropertyOptional({ description: 'Narrows the figures as well as the list' })
+  @BlankToUndefined()
+  @IsOptional()
+  @IsUUID()
+  cohort_id?: string;
+
+  @ApiPropertyOptional({
+    enum: ATTENDANCE_STATES,
+    description: 'needs_entry: over, with someone unmarked. recorded: over, everyone marked',
+  })
+  @BlankToUndefined()
+  @IsOptional()
+  @IsIn(ATTENDANCE_STATES)
+  state?: (typeof ATTENDANCE_STATES)[number];
+
+  @ApiPropertyOptional({
+    enum: ATTENDANCE_PERIODS,
+    description: 'today: on the meeting’s own clock. week: started in the last seven days',
+  })
+  @BlankToUndefined()
+  @IsOptional()
+  @IsIn(ATTENDANCE_PERIODS)
+  period?: (typeof ATTENDANCE_PERIODS)[number];
+}
+
 // ── Attendance rules ─────────────────────────────────────────────────────────
 
 const whole = (max: number) => [IsOptional(), Type(() => Number), IsInt(), Min(0), Max(max)];
@@ -243,7 +281,19 @@ const Whole =
 
 export class AttendanceSettingsDto {
   @ApiPropertyOptional() @Whole(86_400) min_attendance_duration_seconds?: number;
-  @ApiPropertyOptional() @Whole(100) min_attendance_percentage?: number;
+  @ApiPropertyOptional({
+    description: 'The share of one session someone must stay for to count as present at it',
+  })
+  @Whole(100)
+  min_attendance_percentage?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'The share of their marked sessions a student must attend across the course; below it they are listed as at risk. Global rules only (default 75).',
+  })
+  @Whole(100)
+  course_min_attendance_percentage?: number;
+
   @ApiPropertyOptional() @Whole(720) late_join_threshold_minutes?: number;
   @ApiPropertyOptional() @Whole(720) early_leave_threshold_minutes?: number;
   @ApiPropertyOptional() @Whole(720) grace_period_minutes?: number;

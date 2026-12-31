@@ -24,12 +24,16 @@ import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/obje
 import type { Prisma } from '../../generated/prisma/client';
 import { Role, StudentStatus, UserStatus } from '../../generated/prisma/enums';
 import { documentFileName } from '../applications/document-names';
+import { MeetingAttendance } from '../meetings/meeting-attendance.service';
+import { AtRiskService } from './at-risk.service';
 import { StudentAccess, type StudentRelation, taughtBy } from './student-access.service';
 import { studentSummaryInclude, StudentSummaryService } from './student-summary.service';
 import type {
   CreateStudentDto,
+  ExportStudentsQueryDto,
   ImportedStudentDto,
   ImportStudentsDto,
+  ListAtRiskStudentsQueryDto,
   ListStudentsQueryDto,
   StudentContactDto,
   UpdateStudentDto,
@@ -46,6 +50,9 @@ const ANYONE_CLOSE: StudentRelation[] = ['admin', 'teacher', 'self'];
 const OWNER: StudentRelation[] = ['admin', 'self'];
 const ADMIN: StudentRelation[] = ['admin'];
 const MAX_DOCUMENTS = 30;
+/** The most rows one export returns. Beyond it the caller is told to narrow the filters. */
+export const EXPORT_LIMIT = 5000;
+const oneDecimal = (value: number) => Math.round(value * 10) / 10;
 
 const contactRows = (studentId: string, contacts: StudentContactDto[]) =>
   contacts.map((contact) => ({
@@ -66,6 +73,8 @@ export class StudentsService extends PrismaRepository {
     private readonly access: StudentAccess,
     private readonly summary: StudentSummaryService,
     private readonly storage: ObjectStorage,
+    private readonly attendance: MeetingAttendance,
+    private readonly risk: AtRiskService,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {
     super(txHost);
@@ -75,6 +84,65 @@ export class StudentsService extends PrismaRepository {
 
   /** Admins see every student; trainers and tutors the students on tracks they teach. */
   async list(query: ListStudentsQueryDto, user: AuthenticatedUser) {
+    const { placed, matching } = this.filters(query, user);
+    const records = { enrollment: { student: placed } };
+    const [result, atRisk, counts, people, scores] = await Promise.all([
+      this.summary.list(matching, query),
+      // For the same students as `stats`: whatever status or search the list is narrowed to.
+      this.risk.count(placed),
+      // How many students are at each status, whatever status the list is filtered to.
+      this.db.student.groupBy({ by: ['status'], where: placed, _count: { _all: true } }),
+      this.db.student.findMany({ where: placed, select: { userId: true } }),
+      this.db.progressSnapshot.aggregate({
+        where: records,
+        _avg: { score: true },
+        _count: { score: true },
+      }),
+    ]);
+    // Attendance is what the meetings recorded: these students' marked places at meetings
+    // that have ended, and how many of those they were present for.
+    const { attended, marked: sessions } = await this.attendance.totals(
+      people.map((person) => person.userId),
+    );
+    return {
+      ...result,
+      stats: Object.fromEntries(counts.map((row) => [row.status, row._count._all])),
+      atRisk,
+      // For the same students as `stats`. A figure is null when nothing has been recorded,
+      // so "no records" is never shown as 0%.
+      averages: {
+        attendanceRate: sessions ? oneDecimal((attended / sessions) * 100) : null,
+        attendanceRecords: sessions,
+        averageScore: scores._avg.score === null ? null : oneDecimal(scores._avg.score),
+        scoreRecords: scores._count.score,
+      },
+    };
+  }
+
+  /**
+   * Every student the list would show for these filters, as flat rows for a spreadsheet. The
+   * same scope as the list. At most `EXPORT_LIMIT` rows, newest first; `truncated` says when
+   * there were more, so the caller can tell the person to narrow the filters.
+   */
+  async export(query: ExportStudentsQueryDto, user: AuthenticatedUser) {
+    const { matching } = this.filters(query, user);
+    const { rows, total } = await this.summary.exportRows(matching, EXPORT_LIMIT);
+    return { students: rows, total, limit: EXPORT_LIMIT, truncated: total > rows.length };
+  }
+
+  /**
+   * The at-risk students (see `AtRiskService` for the definition) in the caller's scope, with
+   * the list's cohort, track and search filters. Each comes with the reasons and their figures.
+   */
+  atRisk(query: ListAtRiskStudentsQueryDto, user: AuthenticatedUser) {
+    return this.risk.list(this.filters(query, user).matching, query);
+  }
+
+  /**
+   * `placed` is the caller's scope narrowed to a cohort and track; `matching` adds the status
+   * and the search. The list and the export share them so they can never disagree.
+   */
+  private filters(query: ExportStudentsQueryDto, user: AuthenticatedUser) {
     const scope = ADMIN_ROLES.includes(user.role) ? {} : taughtBy(user.id);
     const placed: Prisma.StudentWhereInput = {
       AND: [scope],
@@ -82,31 +150,21 @@ export class StudentsService extends PrismaRepository {
       ...(query.trackId ? { trackId: query.trackId } : {}),
     };
     const search = query.search;
-    const [result, counts] = await Promise.all([
-      this.summary.list(
-        {
-          ...placed,
-          ...(query.status ? { status: query.status } : {}),
-          ...(search
-            ? {
-                OR: [
-                  { studentNumber: { contains: search, mode: 'insensitive' } },
-                  { user: { email: { contains: search, mode: 'insensitive' } } },
-                  { user: { profile: { firstName: { contains: search, mode: 'insensitive' } } } },
-                  { user: { profile: { lastName: { contains: search, mode: 'insensitive' } } } },
-                ],
-              }
-            : {}),
-        },
-        query,
-      ),
-      // How many students are at each status, whatever status the list is filtered to.
-      this.db.student.groupBy({ by: ['status'], where: placed, _count: { _all: true } }),
-    ]);
-    return {
-      ...result,
-      stats: Object.fromEntries(counts.map((row) => [row.status, row._count._all])),
+    const matching: Prisma.StudentWhereInput = {
+      ...placed,
+      ...(query.status ? { status: query.status } : {}),
+      ...(search
+        ? {
+            OR: [
+              { studentNumber: { contains: search, mode: 'insensitive' } },
+              { user: { email: { contains: search, mode: 'insensitive' } } },
+              { user: { profile: { firstName: { contains: search, mode: 'insensitive' } } } },
+              { user: { profile: { lastName: { contains: search, mode: 'insensitive' } } } },
+            ],
+          }
+        : {}),
     };
+    return { placed, matching };
   }
 
   async get(idOrUserId: string, user: AuthenticatedUser) {
@@ -121,6 +179,9 @@ export class StudentsService extends PrismaRepository {
       ...(await this.summary.present(row)),
       graduationDate: row.graduationDate?.toISOString() ?? null,
       extras: row.extras ?? null,
+      // The application this student came from, for admins and the student. Teachers see the
+      // student, not their application.
+      applicationId: relation === 'teacher' ? null : row.applicationId,
       emergencyContacts: row.emergencyContacts.map((contact) => ({
         id: contact.id,
         name: contact.name,

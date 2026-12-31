@@ -63,6 +63,41 @@ const sessionOver = (message = 'This attempt has ended and can no longer be chan
 const unavailable = (message: string) =>
   DomainError.conflict(ErrorCode.ASSESSMENT_UNAVAILABLE, message);
 
+const myAssignmentInclude = {
+  distribution: {
+    include: { assessment: { include: { _count: { select: { questions: true } } } } },
+  },
+} satisfies Prisma.AssessmentAssignmentInclude;
+
+/** The row a person sees for an assessment assigned to them. */
+const presentMyAssignment = ({
+  distribution,
+  ...row
+}: Prisma.AssessmentAssignmentGetPayload<{ include: typeof myAssignmentInclude }>) => ({
+  assignment_id: row.id,
+  distribution_id: distribution.id,
+  distribution_title: distribution.title,
+  distribution_description: distribution.description,
+  distribution_status: distribution.status,
+  assessment_id: row.assessmentId,
+  course_type: distribution.assessment.courseType,
+  difficulty: distribution.assessment.difficulty,
+  total_questions: distribution.assessment._count.questions,
+  estimated_duration: distribution.assessment.estimatedDuration,
+  status: row.status,
+  attempts_used: row.attemptsUsed,
+  max_attempts: distribution.maxAttempts,
+  best_score: row.bestScore,
+  latest_score: row.latestScore,
+  passed: row.passed,
+  time_limit_minutes: distribution.timeLimitMinutes ?? distribution.assessment.estimatedDuration,
+  is_proctored: distribution.isProctored,
+  passing_score: distribution.passingScore,
+  available_from: distribution.availableFrom?.toISOString() ?? null,
+  available_until: distribution.availableUntil?.toISOString() ?? null,
+  assigned_at: row.assignedAt.toISOString(),
+});
+
 @Injectable()
 export class SessionsService extends PrismaRepository {
   constructor(
@@ -523,57 +558,44 @@ export class SessionsService extends PrismaRepository {
 
   // ── A signed-in person's own assignments ───────────────────────────────────
 
+  /** Whose assignments these are: theirs by account, or sent to their email address. */
+  private mine(user: AuthenticatedUser): Prisma.AssessmentAssignmentWhereInput {
+    return {
+      OR: [{ userId: user.id }, { email: user.email.toLowerCase() }],
+      distribution: { status: { not: AssessmentDistributionStatus.DRAFT } },
+    };
+  }
+
   async myAssignments(user: AuthenticatedUser, query: MyAssignmentsQueryDto) {
     await this.assignOpenCohortAssessments(user.id);
     const where: Prisma.AssessmentAssignmentWhereInput = {
-      OR: [{ userId: user.id }, { email: user.email.toLowerCase() }],
-      distribution: { status: { not: AssessmentDistributionStatus.DRAFT } },
+      ...this.mine(user),
       ...(query.status ? { status: query.status } : {}),
     };
     const [rows, total] = await Promise.all([
       this.db.assessmentAssignment.findMany({
         where,
-        include: {
-          distribution: {
-            include: { assessment: { include: { _count: { select: { questions: true } } } } },
-          },
-        },
+        include: myAssignmentInclude,
         orderBy: [{ assignedAt: 'desc' }, { id: 'desc' }],
         skip: query.skip,
         take: query.page_size,
       }),
       this.db.assessmentAssignment.count({ where }),
     ]);
-    return listOf(
-      'assignments',
-      rows.map(({ distribution, ...row }) => ({
-        assignment_id: row.id,
-        distribution_id: distribution.id,
-        distribution_title: distribution.title,
-        distribution_description: distribution.description,
-        distribution_status: distribution.status,
-        assessment_id: row.assessmentId,
-        course_type: distribution.assessment.courseType,
-        difficulty: distribution.assessment.difficulty,
-        total_questions: distribution.assessment._count.questions,
-        estimated_duration: distribution.assessment.estimatedDuration,
-        status: row.status,
-        attempts_used: row.attemptsUsed,
-        max_attempts: distribution.maxAttempts,
-        best_score: row.bestScore,
-        latest_score: row.latestScore,
-        passed: row.passed,
-        time_limit_minutes:
-          distribution.timeLimitMinutes ?? distribution.assessment.estimatedDuration,
-        is_proctored: distribution.isProctored,
-        passing_score: distribution.passingScore,
-        available_from: distribution.availableFrom?.toISOString() ?? null,
-        available_until: distribution.availableUntil?.toISOString() ?? null,
-        assigned_at: row.assignedAt.toISOString(),
-      })),
-      total,
-      query,
-    );
+    return listOf('assignments', rows.map(presentMyAssignment), total, query);
+  }
+
+  /**
+   * One of the signed-in person's assignments, as a row of `myAssignments`. Someone else's
+   * assignment is not found, the same as one that does not exist.
+   */
+  async myAssignment(user: AuthenticatedUser, id: string) {
+    const row = await this.db.assessmentAssignment.findFirst({
+      where: { ...this.mine(user), id },
+      include: myAssignmentInclude,
+    });
+    if (!row) throw DomainError.notFound('Assignment not found');
+    return presentMyAssignment(row);
   }
 
   /** A student who joined a cohort after its assessment was published still gets it. */

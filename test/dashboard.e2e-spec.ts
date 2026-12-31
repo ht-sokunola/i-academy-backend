@@ -1,7 +1,6 @@
 import request from 'supertest';
 import {
   ApplicationStatus,
-  AttendanceStatus,
   CohortStatus,
   ProgressStatus,
   Role,
@@ -59,12 +58,56 @@ describe('Dashboards', () => {
         tracks: { create: [{ trackId: cyber }, { trackId: cloud }] },
       },
     });
-  /** A student in a cohort and track, enrolled on a course, with marks to count. */
+  let meetings = 0;
+  /**
+   * A one-hour meeting for a track with one person invited and marked: true present, false
+   * absent, null not marked yet.
+   */
+  const meeting = async (
+    at: Date,
+    trackId: string,
+    user: { id: string; email: string },
+    attended: boolean | null,
+    status = 'scheduled',
+  ) => {
+    meetings += 1;
+    return ctx.prisma.meeting.create({
+      data: {
+        id: `0190c000-0000-7000-8000-${String(meetings).padStart(12, '0')}`,
+        title: 'Class',
+        meetingType: 'scheduled',
+        status,
+        startTime: at,
+        endTime: new Date(at.getTime() + 3_600_000),
+        timezone: 'Africa/Lagos',
+        provider: 'zoom',
+        providerMeetingId: `z-${meetings}`,
+        joinUrl: 'https://zoom.example/j/1',
+        trackId,
+        organizerId: admin.id,
+        organizerEmail: admin.email,
+        organizerName: 'Admin',
+        createdAt: at,
+        updatedAt: at,
+        participants: {
+          create: [
+            { email: admin.email, userId: admin.id, role: 'organizer', attended: true },
+            { email: user.email, userId: user.id, role: 'attendee', attended },
+          ],
+        },
+      },
+    });
+  };
+
+  /**
+   * A student in a cohort and track, enrolled on a course, with marks to count. Attendance is
+   * a meeting per mark: `true` present, `false` absent.
+   */
   const learner = async (
     cohortId: string,
     trackId: string,
     firstName: string,
-    marks: { attendance?: AttendanceStatus[]; scores?: (number | null)[] } = {},
+    marks: { attendance?: boolean[]; scores?: (number | null)[] } = {},
   ) => {
     const user = await insertUser(ctx, Role.STUDENT, { firstName });
     const student = await ctx.prisma.student.update({
@@ -77,14 +120,13 @@ describe('Dashboards', () => {
     const enrollment = await ctx.prisma.enrollment.create({
       data: { studentId: student.id, courseId: course.id, startDate: new Date('2027-01-04') },
     });
-    await ctx.prisma.attendanceRecord.createMany({
-      data: (marks.attendance ?? []).map((status, i) => ({
-        enrollmentId: enrollment.id,
-        // Tuesday 19, Monday 18, Sunday 17 ... of January 2027.
-        sessionDate: new Date(Date.UTC(2027, 0, 19 - i, 9)),
-        status,
-        recordedAt: new Date(Date.UTC(2027, 0, 19 - i, 10)),
-      })),
+    // Tuesday 19, Monday 18, Sunday 17 ... of January 2027, an hour from 09:00 UTC.
+    for (const [i, attended] of (marks.attendance ?? []).entries()) {
+      await meeting(new Date(Date.UTC(2027, 0, 19 - i, 9)), trackId, user, attended);
+    }
+    // The old course register is not read any more: this row changes nothing.
+    await ctx.prisma.attendanceRecord.create({
+      data: { enrollmentId: enrollment.id, sessionDate: new Date('2027-01-11'), status: 'ABSENT' },
     });
     await ctx.prisma.progressSnapshot.createMany({
       data: (marks.scores ?? []).map((score, i) => ({
@@ -167,16 +209,15 @@ describe('Dashboards', () => {
 
     it('shows students once the cohort is running', async () => {
       const running = await cohort('Cohort 7', CohortStatus.ACTIVE, '2027-01-04', '2027-02-05');
-      const { PRESENT, LATE, ABSENT, EXCUSED } = AttendanceStatus;
       const ada = await learner(running.id, cyber, 'Ada', {
-        attendance: [PRESENT, PRESENT, LATE],
+        attendance: [true, true, true],
         scores: [90, 80],
       });
-      await learner(running.id, cloud, 'Bola', {
-        attendance: [ABSENT, EXCUSED],
-        scores: [60, null],
-      });
-      await learner(running.id, cloud, 'Chi');
+      await learner(running.id, cloud, 'Bola', { attendance: [false, false], scores: [60, null] });
+      const chi = await learner(running.id, cloud, 'Chi');
+      // Invited but not marked, and a cancelled meeting: neither counts.
+      await meeting(new Date('2027-01-19T12:00:00Z'), cloud, chi.user, null);
+      await meeting(new Date('2027-01-19T14:00:00Z'), cloud, chi.user, false, 'cancelled');
 
       const res = await api().get('/api/v1/dashboard').set(as(admin)).expect(200);
       expect(res.body.data).toMatchObject({
@@ -187,10 +228,11 @@ describe('Dashboards', () => {
           totalStudents: 3,
           activeStudents: 3,
           attendanceRate: 60,
+          attendanceRecords: 5,
           completionRate: 0,
           overallProgress: 75,
         },
-        attendanceSummary: { present: 2, absent: 1, late: 1, excused: 1 },
+        attendanceSummary: { present: 3, absent: 2 },
         enrollmentStatusDistribution: [{ status: 'ACTIVE', count: 3, color: '#3b82f6' }],
       });
       expect(res.body.data.topPerformers.map((p: { name: string }) => p.name)).toEqual([
@@ -207,25 +249,29 @@ describe('Dashboards', () => {
       expect(res.body.data.recentActivity).toHaveLength(9);
       expect(res.body.data.recentActivity[0]).toMatchObject({
         type: 'attendance',
-        detail: expect.stringMatching(/^Marked (PRESENT|ABSENT) for Networks$/),
+        detail: expect.stringMatching(/^Marked (present|absent) at Class$/),
+        // Dated by the end of the meeting.
+        recordedAt: '2027-01-19T10:00:00.000Z',
       });
+
+      // A cohort with students and nothing marked: the count says so, where the rate cannot.
+      await ctx.prisma.meetingParticipant.updateMany({ data: { attended: null } });
+      const unmarked = await api().get('/api/v1/dashboard').set(as(admin)).expect(200);
+      expect(unmarked.body.data.metrics).toMatchObject({ attendanceRate: 0, attendanceRecords: 0 });
+      expect(unmarked.body.data.attendanceSummary).toEqual({ present: 0, absent: 0 });
     });
   });
 
   it('gives a student their own figures', async () => {
     const running = await cohort('Cohort 7', CohortStatus.ACTIVE, '2027-01-04', '2027-02-05');
-    const { PRESENT, ABSENT } = AttendanceStatus;
     const ada = await learner(running.id, cyber, 'Ada', {
-      attendance: [PRESENT, ABSENT, PRESENT, PRESENT],
+      attendance: [true, false, true, true],
       scores: [90, null, null],
     });
-    await learner(running.id, cyber, 'Bola', { attendance: [ABSENT], scores: [10] });
-    const enrollment = await ctx.prisma.enrollment.findFirstOrThrow({
-      where: { studentId: ada.student.id },
-    });
-    await ctx.prisma.attendanceRecord.create({
-      data: { enrollmentId: enrollment.id, sessionDate: new Date('2027-01-22T09:00:00Z') },
-    });
+    await learner(running.id, cyber, 'Bola', { attendance: [false], scores: [10] });
+    // Her next meeting, and one that was cancelled.
+    const next = await meeting(new Date('2027-01-22T09:00:00Z'), cyber, ada.user, null);
+    await meeting(new Date('2027-01-21T09:00:00Z'), cyber, ada.user, null, 'cancelled');
     const adaToken = (
       (await request(ctx.http)
         .post('/api/v1/auth/login')
@@ -236,15 +282,24 @@ describe('Dashboards', () => {
 
     const res = await api().get('/api/v1/dashboard/student').set(auth(adaToken)).expect(200);
     expect(res.body.data).toMatchObject({
-      // Four of five marks are present (the future session counts as present by default).
+      // Present at three of the four meetings she has been marked for; Bola's are not hers.
       metrics: {
-        attendanceRate: 80,
+        attendanceRate: 75,
+        attendanceRecords: 4,
         coursesEnrolled: 1,
         assignmentsPending: 2,
         overallProgress: 33.3,
       },
       cohort: { id: running.id, name: 'Cohort 7', progress: 51, trackName: 'Cybersecurity' },
-      upcomingSessions: [{ courseTitle: 'Networks', sessionDate: '2027-01-22T09:00:00.000Z' }],
+      upcomingSessions: [
+        {
+          id: next.id,
+          title: 'Class',
+          sessionDate: '2027-01-22T09:00:00.000Z',
+          endTime: '2027-01-22T10:00:00.000Z',
+          timezone: 'Africa/Lagos',
+        },
+      ],
     });
     expect(res.body.data.recentProgress).toHaveLength(3);
     expect(res.body.data.recentProgress[0]).toMatchObject({
@@ -260,13 +315,14 @@ describe('Dashboards', () => {
 
   it('gives a trainer the cohorts and students of their own tracks', async () => {
     const running = await cohort('Cohort 7', CohortStatus.ACTIVE, '2027-01-04', '2027-02-05');
-    const { PRESENT, ABSENT } = AttendanceStatus;
-    // Sessions fall on Tue 19, Mon 18 (this week) and Sun 17 (last week).
-    await learner(running.id, cyber, 'Ada', {
-      attendance: [PRESENT, PRESENT, ABSENT],
+    // Meetings fall on Tue 19, Mon 18 (this week) and Sun 17 (last week).
+    const ada = await learner(running.id, cyber, 'Ada', {
+      attendance: [true, true, false],
       scores: [70],
     });
-    await learner(running.id, cloud, 'Bola', { attendance: [ABSENT, ABSENT], scores: [50] });
+    await learner(running.id, cloud, 'Bola', { attendance: [false, false], scores: [50] });
+    // A cancelled meeting this week is not a session.
+    await meeting(new Date('2027-01-21T09:00:00Z'), cyber, ada.user, null, 'cancelled');
     const tutor = await createUser(ctx, Role.TUTOR);
     await ctx.prisma.tutor.create({
       data: { userId: tutor.id, tracks: { create: { trackId: cyber } } },
@@ -277,8 +333,10 @@ describe('Dashboards', () => {
       metrics: {
         totalStudents: 1,
         cohortsAssigned: 1,
+        // The two cybersecurity meetings this week; the cloud ones are not theirs.
         sessionsThisWeek: 2,
         averageAttendanceRate: 66.7,
+        attendanceRecords: 3,
       },
       assignedCohorts: [
         {
@@ -302,8 +360,10 @@ describe('Dashboards', () => {
       metrics: {
         totalStudents: 0,
         cohortsAssigned: 0,
+        atRiskStudents: 0,
         sessionsThisWeek: 0,
         averageAttendanceRate: 0,
+        attendanceRecords: 0,
       },
       assignedCohorts: [],
       recentStudentActivity: [],
@@ -335,6 +395,18 @@ describe('Dashboards', () => {
     await log(400, '2027-01-20T10:50:00Z', 150);
     await log(500, '2027-01-19T23:30:00Z', 100);
     await log(200, '2027-01-18T10:00:00Z');
+    // A student export is on the audit log as a read. It is not a change, so it is in none of
+    // these figures, and a slow one does not move the response time.
+    await ctx.prisma.auditLog.create({
+      data: {
+        method: 'GET',
+        path: '/api/v1/students/export?rows=5000&total=5002&truncated=true',
+        statusCode: 200,
+        duration: 9000,
+        userEmail: admin.email,
+        createdAt: new Date('2027-01-20T10:20:00Z'),
+      },
+    });
     await ctx.outbox.enqueue({
       template: 'password-reset',
       to: 'someone@example.com',

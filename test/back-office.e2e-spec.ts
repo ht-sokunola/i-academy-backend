@@ -101,8 +101,9 @@ describe('Back office', () => {
   });
 
   describe('audit log', () => {
-    it('is for the super admin only', async () => {
-      await api().get('/api/v1/audit-logs').set(auth(admin.token)).expect(403);
+    it('is not for anyone signed out (admins read a narrower view: see insights.e2e-spec)', async () => {
+      await api().get('/api/v1/audit-logs').expect(401);
+      await api().get('/api/v1/audit-logs').set(auth(admin.token)).expect(200);
     });
 
     it('lists entries newest first with outcome counts, and filters them', async () => {

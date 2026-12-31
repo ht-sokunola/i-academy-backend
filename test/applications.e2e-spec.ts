@@ -22,6 +22,7 @@ import {
 } from './helpers/test-app';
 
 const NOW = '2027-01-20T12:00:00+01:00';
+const NOW_ISO = new Date(NOW).toISOString();
 const MISSING = '0190a000-0000-7000-8000-000000000000';
 const PDF = Buffer.from('%PDF-1.4 a small document').toString('base64');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString('base64');
@@ -529,6 +530,63 @@ describe('Applications', () => {
       expect(repeat.body.data.status).toBe('AWAITING_ADMISSION');
     });
 
+    it('tells the applicant their entry test is in from the moment it is submitted', async () => {
+      const application = await apply();
+      const { assessmentId, distributionId } = await entryTest();
+      await setStatus(application.id, 'REVIEWING').expect(200);
+      await setStatus(application.id, 'ASSESSMENT_SCHEDULED').expect(200);
+      const own = () => api().get(url(application.id)).set(owner('ada@example.com')).expect(200);
+
+      expect((await own()).body.data.entryTest).toEqual({
+        state: 'not_started',
+        startedAt: null,
+        submittedAt: null,
+      });
+
+      const start = await api()
+        .post('/api/v1/assessments/sessions/start')
+        .send({
+          distribution_id: distributionId,
+          application_id: application.id,
+          applicant_email: 'ada@example.com',
+        })
+        .expect(200);
+      expect((await own()).body.data).toMatchObject({
+        status: 'ASSESSMENT_SCHEDULED',
+        entryTest: { state: 'in_progress', startedAt: NOW_ISO, submittedAt: null },
+      });
+
+      ctx.clock.advance(5 * 60_000);
+      await api()
+        .post('/api/v1/assessments/submit')
+        .send({ session_id: start.body.data.session_id, assessment_id: assessmentId, answers: {} })
+        .expect(200);
+      // The very next read, with no further request from the applicant's page.
+      const submittedAt = new Date(new Date(NOW_ISO).getTime() + 5 * 60_000).toISOString();
+      expect((await own()).body.data).toMatchObject({
+        status: 'ASSESSMENT_SUBMITTED',
+        entryTest: { state: 'submitted', submittedAt },
+      });
+
+      // Still true if staff send the application back to the assessment stage.
+      await ctx.prisma.application.update({
+        where: { id: application.id },
+        data: { status: 'ASSESSMENT_SCHEDULED' },
+      });
+      expect((await own()).body.data).toMatchObject({
+        status: 'ASSESSMENT_SCHEDULED',
+        entryTest: { state: 'submitted', submittedAt },
+      });
+
+      // Staff see it too; someone with only the id does not, and lists leave it out.
+      const staff = await api().get(url(application.id)).set(as(admin)).expect(200);
+      expect(staff.body.data.entryTest.state).toBe('submitted');
+      const anonymous = await api().get(url(application.id)).expect(200);
+      expect(anonymous.body.data.entryTest).toBeUndefined();
+      const list = await api().get('/api/v1/applications').set(as(admin)).expect(200);
+      expect(list.body.data[0].entryTest).toBeUndefined();
+    });
+
     it('changes many at once, leaving those that cannot move', async () => {
       const ada = await apply('ada@example.com');
       const bola = await apply('bola@example.com');
@@ -577,6 +635,10 @@ describe('Applications', () => {
         cohortId,
         trackId,
       });
+      // The student record carries the application it came from, and the detail returns it.
+      expect(student.applicationId).toBe(application.id);
+      const detail = await api().get(`/api/v1/students/${student.id}`).set(as(admin)).expect(200);
+      expect(detail.body.data.applicationId).toBe(application.id);
       expect(res.body.data).toMatchObject({
         status: 'ADMISSION_ACCEPTED',
         metadata: {

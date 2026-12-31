@@ -17,3 +17,9 @@ export const JOB_CLOSE_EXPIRED_APPLICATIONS = 'close-expired-applications';
 
 export const APPLICATIONS_QUEUE = 'applications';
 export const JOB_ASSESSMENT_NOTICES = 'assessment-notices';
+
+export const NOTICES_QUEUE = 'notices';
+/** Reminder emails for meetings about to start. */
+export const JOB_MEETING_REMINDERS = 'meeting-reminders';
+/** Students' assessment emails: open, closing soon, closed unattempted, marked. */
+export const JOB_STUDENT_ASSESSMENT_NOTICES = 'student-assessment-notices';

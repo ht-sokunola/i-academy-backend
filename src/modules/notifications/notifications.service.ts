@@ -1,16 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
+import { escapeHtml } from '../../common/utils/html.util';
 import { newId } from '../../common/utils/id.util';
+import type { AppConfig } from '../../config';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import { listOf, ListQueryDto } from '../assessments/assessments.dto';
+import { EmailOutbox } from '../email/email-outbox.service';
+import { DEFAULT_PREFERENCES, NotificationPolicy } from './notification-policy.service';
 import type { CreateNotificationDto, InboxQueryDto, PreferencesDto } from './notifications.dto';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -20,12 +25,9 @@ type NotificationRow = Prisma.NotificationGetPayload<{ include: typeof withCohor
 const notFound = () => DomainError.notFound('Notification not found');
 const isAdmin = (user: AuthenticatedUser) => ADMIN_ROLES.includes(user.role);
 
-const DEFAULT_PREFERENCES = {
-  email_notifications: true,
-  sms_notifications: false,
-  push_notifications: true,
-  weekly_reports: true,
-};
+// Fixed markup around an escaped address, so it goes into the email as it is.
+const actionButton = (href: string) =>
+  `<p style="margin-bottom: 16px"><a href="${escapeHtml(href)}" style="display: inline-block; background: #fe0000; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 8px;">Open the link</a></p>`;
 
 /** A notification as its author sees it. Delivery is into inboxes, so it cannot fail. */
 function present(row: NotificationRow, read = 0) {
@@ -53,11 +55,17 @@ function present(row: NotificationRow, read = 0) {
 
 @Injectable()
 export class NotificationsService extends PrismaRepository {
+  private readonly webBaseUrl: string;
+
   constructor(
     txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly outbox: EmailOutbox,
+    private readonly policy: NotificationPolicy,
+    config: ConfigService,
   ) {
     super(txHost);
+    this.webBaseUrl = config.getOrThrow<AppConfig>('app').webBaseUrl;
   }
 
   // ── Written by staff ───────────────────────────────────────────────────────
@@ -117,10 +125,12 @@ export class NotificationsService extends PrismaRepository {
     const cohortId = dto.cohort ? await this.cohortId(dto.cohort) : null;
     const people = [...new Set(dto.target_user_ids ?? [])];
     const id = newId();
-    const sent = await this.store(id, dto, cohortId, people, user);
-    return sent ?? this.get(id, user);
+    const copies = await this.store(id, dto, cohortId, people, user);
+    await this.outbox.dispatch(copies);
+    return this.get(id, user);
   }
 
+  /** Returns the outbox ids of any email copies, to dispatch once this has committed. */
   @Transactional()
   private async store(
     id: string,
@@ -128,7 +138,7 @@ export class NotificationsService extends PrismaRepository {
     cohortId: string | null,
     people: string[],
     user: AuthenticatedUser,
-  ) {
+  ): Promise<string[]> {
     await this.db.notification.create({
       data: {
         id,
@@ -147,9 +157,8 @@ export class NotificationsService extends PrismaRepository {
         createdAt: this.clock.now(),
       },
     });
-    if (!dto.send_immediately) return null;
-    await this.deliver(id, user);
-    return this.get(id, user);
+    if (!dto.send_immediately) return [];
+    return (await this.deliver(id, user)).copies;
   }
 
   private async cohortId(value: string): Promise<string> {
@@ -163,7 +172,8 @@ export class NotificationsService extends PrismaRepository {
 
   async send(id: string, user: AuthenticatedUser) {
     await this.find(id, user);
-    const row = await this.deliver(id, user);
+    const { row, copies } = await this.deliver(id, user);
+    await this.outbox.dispatch(copies);
     return {
       notification_id: id,
       total_recipients: row.totalRecipients,
@@ -177,6 +187,8 @@ export class NotificationsService extends PrismaRepository {
   /**
    * Copies the notification into each recipient's inbox, once. The row lock makes two
    * "send" clicks one delivery; a notification that reaches nobody is not marked sent.
+   * Recipients who asked for it also get the notification by email, written to the outbox in
+   * the same transaction.
    */
   @Transactional()
   private async deliver(id: string, user: AuthenticatedUser) {
@@ -201,10 +213,68 @@ export class NotificationsService extends PrismaRepository {
         'Nobody matches this notification, so it was not sent.',
       );
     }
-    return this.db.notification.update({
+    const sent = await this.db.notification.update({
       where: { id },
       data: { sentAt: now, totalRecipients: delivered },
     });
+    return { row: sent, copies: await this.emailCopies(sent) };
+  }
+
+  /**
+   * The inbox is where a notification is delivered; the email is a copy for those who asked.
+   * Copies are off unless someone switched them on, so only people with saved preferences can
+   * qualify: they are the only ones read here, and `NotificationPolicy` decides among them.
+   */
+  private async emailCopies(row: {
+    id: string;
+    title: string;
+    message: string;
+    actionUrl: string | null;
+    createdById: string | null;
+  }): Promise<string[]> {
+    const candidates = await this.db.user.findMany({
+      where: {
+        notificationsReceived: { some: { notificationId: row.id } },
+        notificationPreference: { isNot: null },
+      },
+      select: { id: true, email: true, profile: { select: { firstName: true } } },
+    });
+    const people = await this.policy.recipients(
+      'notification.copy',
+      candidates.map((person) => ({ ...person, userId: person.id })),
+    );
+    if (!people.length) return [];
+    const author = row.createdById
+      ? await this.db.user.findUnique({
+          where: { id: row.createdById },
+          select: { profile: { select: { firstName: true, lastName: true } } },
+        })
+      : null;
+    const senderName =
+      [author?.profile?.firstName, author?.profile?.lastName].filter(Boolean).join(' ') ||
+      'Heirs Tech Academy';
+    const link = row.actionUrl?.startsWith('/')
+      ? `${this.webBaseUrl}${row.actionUrl}`
+      : row.actionUrl;
+    const ids: string[] = [];
+    for (const person of people) {
+      const id = await this.outbox.enqueueOnce(`notification-copy:${row.id}:${person.id}`, {
+        template: 'notification-copy',
+        to: person.email,
+        userId: person.id,
+        subject: row.title,
+        data: {
+          Name: person.profile?.firstName?.trim() || 'there',
+          Email: person.email,
+          Title: row.title,
+          Message: row.message,
+          SenderName: senderName,
+        },
+        html: { Action: link ? actionButton(link) : '' },
+      });
+      if (id) ids.push(id);
+    }
+    return ids;
   }
 
   /**
@@ -335,7 +405,7 @@ export class NotificationsService extends PrismaRepository {
   async preferences(userId: string | undefined, user: AuthenticatedUser) {
     const id = await this.subject(userId, user);
     const row = await this.db.notificationPreference.findUnique({ where: { userId: id } });
-    if (!row) return DEFAULT_PREFERENCES;
+    if (!row) return { ...DEFAULT_PREFERENCES };
     return {
       email_notifications: row.emailNotifications,
       sms_notifications: row.smsNotifications,

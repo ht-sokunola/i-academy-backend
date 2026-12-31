@@ -1,6 +1,6 @@
 /**
- * Transactional emails. Each key is an HTML file in `templates/` whose `{{ .Key }}` placeholders
- * are filled from the message's data.
+ * Every email this service sends. Each key is an HTML file in `templates/` whose `{{ .Key }}`
+ * placeholders are filled from the message's data.
  */
 export const EMAIL_TEMPLATE_KEYS = [
   'accepted-application',
@@ -11,17 +11,24 @@ export const EMAIL_TEMPLATE_KEYS = [
   'assessment-graded',
   'assessment-ready',
   'assessment-reminder',
+  'certificate-issued',
   'complete-application',
   'document-rejection',
   'email-layout',
   'id-card',
   'meeting-cancelled',
+  'meeting-reminder',
   'meeting-rescheduled',
   'meeting-scheduled',
+  'notification-copy',
   'onboarding-complete',
   'onboarding',
   'password-reset',
   'rejected-application',
+  'student-assessment-assigned',
+  'student-assessment-expired',
+  'student-assessment-graded',
+  'student-assessment-reminder',
   'successful-application',
   'user-invitation',
 ] as const;

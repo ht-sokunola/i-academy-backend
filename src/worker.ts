@@ -14,7 +14,7 @@ async function bootstrap(): Promise<void> {
   });
   await app.init();
   logger.log(
-    'Worker started (email, assessment generation and expiry, entry tests, application deadlines, assessment notices)',
+    'Worker started (email, assessment generation and expiry, entry tests, application deadlines, assessment notices, meeting reminders)',
   );
 }
 

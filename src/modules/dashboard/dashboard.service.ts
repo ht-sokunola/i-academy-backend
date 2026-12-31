@@ -10,13 +10,14 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
 import {
   ApplicationStatus,
-  AttendanceStatus,
   CohortStatus,
   EmailOutboxStatus,
   EnrollmentStatus,
   ProgressStatus,
   StudentStatus,
 } from '../../generated/prisma/enums';
+import { MeetingAttendance } from '../meetings/meeting-attendance.service';
+import { AtRiskService } from '../students/at-risk.service';
 import { lastHours, lastMonths, localWeek } from './academy-time';
 
 const APPLICATION_COLOURS: Record<string, string> = {
@@ -38,7 +39,6 @@ const ENROLLMENT_COLOURS: Record<string, string> = {
   SUSPENDED: '#f59e0b',
 };
 const OTHER_COLOUR = '#9ca3af';
-const ATTENDED = [AttendanceStatus.PRESENT, AttendanceStatus.LATE] as const;
 const DAY_MS = 86_400_000;
 
 const cohortWithCount = { _count: { select: { students: true } } } satisfies Prisma.CohortInclude;
@@ -47,10 +47,7 @@ type Dates = { startDate: Date; endDate: Date };
 
 const activityInclude = {
   enrollment: {
-    select: {
-      course: { select: { title: true } },
-      student: { select: { user: { select: { email: true, profile: true } } } },
-    },
+    select: { student: { select: { user: { select: { email: true, profile: true } } } } },
   },
 } as const;
 
@@ -84,6 +81,8 @@ export class DashboardService extends PrismaRepository {
   constructor(
     txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly attendance: MeetingAttendance,
+    private readonly risk: AtRiskService,
     config: ConfigService,
   ) {
     super(txHost);
@@ -218,14 +217,12 @@ export class DashboardService extends PrismaRepository {
   private async cohortPhase(cohort: CohortRow) {
     const students: Prisma.StudentWhereInput = { cohortId: cohort.id };
     const records = { enrollment: { student: students } };
-    const [active, attendance, enrollments, progress, topPerformers, recentActivity] =
+    const [active, atRisk, attendance, enrollments, progress, topPerformers, recentActivity] =
       await Promise.all([
         this.db.student.count({ where: { ...students, status: StudentStatus.ENROLLED } }),
-        this.db.attendanceRecord.groupBy({
-          by: ['status'],
-          where: records,
-          _count: { _all: true },
-        }),
+        this.risk.count(students),
+        // Attendance is what the meetings recorded for this cohort's students.
+        this.userIds(students).then((ids) => this.attendance.totals(ids)),
         this.db.enrollment.groupBy({
           by: ['status'],
           where: { student: students },
@@ -249,15 +246,18 @@ export class DashboardService extends PrismaRepository {
       metrics: {
         totalStudents: cohort._count.students,
         activeStudents: active,
-        attendanceRate: percent(of(attendance, ...ATTENDED), total(attendance)),
+        /** Enrolled students below the attendance minimum or failing their assessments. */
+        atRiskStudents: atRisk,
+        attendanceRate: percent(attendance.attended, attendance.marked),
+        /** Marked places behind the rate: 0 means nothing has been marked, not 0%. */
+        attendanceRecords: attendance.marked,
         completionRate: percent(of(enrollments, EnrollmentStatus.COMPLETED), total(enrollments)),
         overallProgress: percent(of(progress, ProgressStatus.COMPLETED), total(progress)),
       },
+      // A meeting marks someone present or absent, nothing else.
       attendanceSummary: {
-        present: of(attendance, AttendanceStatus.PRESENT),
-        absent: of(attendance, AttendanceStatus.ABSENT),
-        late: of(attendance, AttendanceStatus.LATE),
-        excused: of(attendance, AttendanceStatus.EXCUSED),
+        present: attendance.attended,
+        absent: attendance.marked - attendance.attended,
       },
       topPerformers,
       enrollmentStatusDistribution: distribution(
@@ -304,31 +304,43 @@ export class DashboardService extends PrismaRepository {
     });
   }
 
-  /** The ten latest attendance marks and milestones among these students. */
+  /** The user ids of these students, which is how meeting attendance knows them. */
+  private async userIds(students: Prisma.StudentWhereInput): Promise<string[]> {
+    const rows = await this.db.student.findMany({ where: students, select: { userId: true } });
+    return rows.map((row) => row.userId);
+  }
+
+  /**
+   * The ten latest attendance marks and milestones among these students. A mark is dated by
+   * the end of its meeting, which is the earliest it can mean anything.
+   */
   private async recentActivity(students: Prisma.StudentWhereInput) {
-    const where = { enrollment: { student: students } };
-    const [attendance, progress] = await Promise.all([
-      this.db.attendanceRecord.findMany({
-        where,
-        orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
-        take: 10,
-        include: activityInclude,
-      }),
+    const people = await this.db.student.findMany({
+      where: students,
+      select: { userId: true, user: { select: { email: true, profile: true } } },
+    });
+    const userOf = new Map(people.map((person) => [person.userId, person.user]));
+    const [marks, progress] = await Promise.all([
+      this.attendance.latest([...userOf.keys()], 10),
       this.db.progressSnapshot.findMany({
-        where,
+        where: { enrollment: { student: students } },
         orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
         take: 10,
         include: activityInclude,
       }),
     ]);
     return [
-      ...attendance.map((record) => ({
-        id: record.id,
-        studentName: nameOf(record.enrollment.student.user),
-        type: 'attendance' as const,
-        detail: `Marked ${record.status} for ${record.enrollment.course.title}`,
-        recordedAt: record.recordedAt.toISOString(),
-      })),
+      ...marks.flatMap((mark) => {
+        const user = userOf.get(mark.userId);
+        if (!user) return [];
+        return {
+          id: `${mark.meetingId}:${mark.userId}`,
+          studentName: nameOf(user),
+          type: 'attendance' as const,
+          detail: `Marked ${mark.attended ? 'present' : 'absent'} at ${mark.title}`,
+          recordedAt: mark.endTime.toISOString(),
+        };
+      }),
       ...progress.map((snapshot) => ({
         id: snapshot.id,
         studentName: nameOf(snapshot.enrollment.student.user),
@@ -352,6 +364,7 @@ export class DashboardService extends PrismaRepository {
       return {
         metrics: {
           attendanceRate: 0,
+          attendanceRecords: 0,
           coursesEnrolled: 0,
           assignmentsPending: 0,
           overallProgress: 0,
@@ -364,17 +377,13 @@ export class DashboardService extends PrismaRepository {
     const mine = { enrollment: { studentId: student.id } };
     const withCourse = { enrollment: { select: { course: { select: { title: true } } } } } as const;
     const [attendance, coursesEnrolled, progress, upcoming, recent] = await Promise.all([
-      this.db.attendanceRecord.groupBy({ by: ['status'], where: mine, _count: { _all: true } }),
+      // Their own places at meetings that have ended and been marked.
+      this.attendance.totals([user.id]),
       this.db.enrollment.count({
         where: { studentId: student.id, status: EnrollmentStatus.ACTIVE },
       }),
       this.db.progressSnapshot.groupBy({ by: ['status'], where: mine, _count: { _all: true } }),
-      this.db.attendanceRecord.findMany({
-        where: { ...mine, sessionDate: { gte: this.clock.now() } },
-        orderBy: [{ sessionDate: 'asc' }, { id: 'asc' }],
-        take: 5,
-        include: withCourse,
-      }),
+      this.attendance.upcomingFor(user.id, 5),
       this.db.progressSnapshot.findMany({
         where: mine,
         orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
@@ -389,7 +398,9 @@ export class DashboardService extends PrismaRepository {
     const { cohort } = student;
     return {
       metrics: {
-        attendanceRate: percent(of(attendance, ...ATTENDED), total(attendance)),
+        attendanceRate: percent(attendance.attended, attendance.marked),
+        /** Marked sessions behind the rate: 0 means nothing has been marked, not 0%. */
+        attendanceRecords: attendance.marked,
         coursesEnrolled,
         assignmentsPending: of(progress, ProgressStatus.NOT_STARTED, ProgressStatus.IN_PROGRESS),
         overallProgress: percent(of(progress, ProgressStatus.COMPLETED), total(progress)),
@@ -405,11 +416,13 @@ export class DashboardService extends PrismaRepository {
             trackName: student.track?.name ?? null,
           }
         : null,
-      upcomingSessions: upcoming.map((record) => ({
-        id: record.id,
-        courseTitle: record.enrollment.course.title,
-        sessionDate: record.sessionDate.toISOString(),
-        status: record.status,
+      // The next meetings they are invited to.
+      upcomingSessions: upcoming.map((meeting) => ({
+        id: meeting.id,
+        title: meeting.title,
+        sessionDate: meeting.startTime.toISOString(),
+        endTime: meeting.endTime.toISOString(),
+        timezone: meeting.timezone,
       })),
       recentProgress: recent.map((snapshot) => ({
         id: snapshot.id,
@@ -449,8 +462,10 @@ export class DashboardService extends PrismaRepository {
         metrics: {
           totalStudents: 0,
           cohortsAssigned: 0,
+          atRiskStudents: 0,
           sessionsThisWeek: 0,
           averageAttendanceRate: 0,
+          attendanceRecords: 0,
         },
         assignedCohorts: [],
         recentStudentActivity: [],
@@ -460,16 +475,17 @@ export class DashboardService extends PrismaRepository {
     const students: Prisma.StudentWhereInput = {
       OR: offered.map((row) => ({ cohortId: row.cohort.id, trackId: row.trackId })),
     };
-    const records = { enrollment: { student: students } };
     const week = localWeek(this.clock.now(), this.timeZone);
-    const [perCohort, sessionsThisWeek, attendance, recentStudentActivity] = await Promise.all([
-      this.db.student.groupBy({ by: ['cohortId'], where: students, _count: { _all: true } }),
-      this.db.attendanceRecord.count({
-        where: { ...records, sessionDate: { gte: week.from, lt: week.to } },
-      }),
-      this.db.attendanceRecord.groupBy({ by: ['status'], where: records, _count: { _all: true } }),
-      this.recentActivity(students),
-    ]);
+    const taught = [...new Set(offered.map((row) => row.trackId))];
+    const [perCohort, atRisk, sessionsThisWeek, attendance, recentStudentActivity] =
+      await Promise.all([
+        this.db.student.groupBy({ by: ['cohortId'], where: students, _count: { _all: true } }),
+        this.risk.count(students),
+        // Meetings this week that they run, are invited to, or that are for a track they teach.
+        this.attendance.sessionsTaught(user.id, taught, week.from, week.to),
+        this.userIds(students).then((ids) => this.attendance.totals(ids)),
+        this.recentActivity(students),
+      ]);
     const studentsIn = new Map(perCohort.map((row) => [row.cohortId, row._count._all]));
     const cohorts = new Map<
       string,
@@ -480,18 +496,16 @@ export class DashboardService extends PrismaRepository {
       entry.tracks.push(row.track.name);
       cohorts.set(row.cohort.id, entry);
     }
-    const attended = attendance
-      .filter((row) => ATTENDED.some((status) => status === row.status))
-      .reduce((sum, row) => sum + row._count._all, 0);
     return {
       metrics: {
         totalStudents: perCohort.reduce((sum, row) => sum + row._count._all, 0),
         cohortsAssigned: cohorts.size,
+        /** Their enrolled students below the attendance minimum or failing their assessments. */
+        atRiskStudents: atRisk,
         sessionsThisWeek,
-        averageAttendanceRate: percent(
-          attended,
-          attendance.reduce((sum, row) => sum + row._count._all, 0),
-        ),
+        averageAttendanceRate: percent(attendance.attended, attendance.marked),
+        /** Marked places behind the rate: 0 means nothing has been marked, not 0%. */
+        attendanceRecords: attendance.marked,
       },
       assignedCohorts: [...cohorts.values()].map(({ cohort, tracks }) => ({
         id: cohort.id,
@@ -524,14 +538,14 @@ export class DashboardService extends PrismaRepository {
                  COUNT(*) FILTER (WHERE "status_code" BETWEEN 400 AND 499)::int AS client,
                  COUNT(*) FILTER (WHERE "status_code" >= 500)::int AS server,
                  AVG("duration")::float AS avg
-          FROM "audit_logs" WHERE "created_at" >= ${dayAgo}`,
+          FROM "audit_logs" WHERE "created_at" >= ${dayAgo} AND "method" <> 'GET'`,
         this.db.$queryRaw<{ hour: string; count: number }[]>`
           SELECT to_char(("created_at" AT TIME ZONE 'UTC') AT TIME ZONE ${this.timeZone}, 'YYYY-MM-DD HH24') AS hour,
                  COUNT(*)::int AS count
-          FROM "audit_logs" WHERE "created_at" >= ${dayAgo}
+          FROM "audit_logs" WHERE "created_at" >= ${dayAgo} AND "method" <> 'GET'
           GROUP BY 1`,
         this.db.auditLog.findMany({
-          where: { statusCode: { gte: 400 } },
+          where: { statusCode: { gte: 400 }, method: { not: 'GET' } },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: 10,
         }),
@@ -556,8 +570,10 @@ export class DashboardService extends PrismaRepository {
         .filter((row) => statuses.includes(row.status))
         .reduce((sum, row) => sum + row._count._all, 0);
     return {
-      // The audit log records changes (POST, PUT, PATCH, DELETE), so these figures are about
-      // changes made through the API, not every page read.
+      // The audit log holds every change (POST, PUT, PATCH, DELETE) and the few reads worth a
+      // record, such as a bulk export of students (stored as GET). These figures are about the
+      // changes only: an export is not a change, and a large one would skew the response time.
+      // So they are neither every request nor every audit row.
       apiHealth: {
         totalRequests: health[0]?.total ?? 0,
         successCount: health[0]?.success ?? 0,

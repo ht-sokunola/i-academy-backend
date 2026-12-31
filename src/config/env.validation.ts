@@ -169,6 +169,8 @@ export const envValidationSchema = Joi.object({
   // The entry test made automatically for each track of a cohort that becomes active.
   ASSESSMENT_NOTICES_ENABLED: Joi.boolean().default(true),
   ASSESSMENT_REMINDER_DAYS: Joi.number().integer().min(1).max(30).default(3),
+  // Minutes before a meeting starts that its reminder email is sent; 0 turns reminders off.
+  MEETING_REMINDER_MINUTES: Joi.number().integer().min(0).max(1440).default(60),
   ASSESSMENT_AUTOGEN_ENABLED: Joi.boolean().default(true),
   ASSESSMENT_AUTOGEN_DIFFICULTY: Joi.string()
     .valid('beginner', 'intermediate', 'advanced')

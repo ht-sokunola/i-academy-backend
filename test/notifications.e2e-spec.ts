@@ -7,6 +7,11 @@ import {
   UserStatus,
 } from '../src/generated/prisma/enums';
 import {
+  NOTICE_RULES,
+  NoticeKind,
+  NotificationPolicy,
+} from '../src/modules/notifications/notification-policy.service';
+import {
   auth,
   createTestApp,
   createUser,
@@ -311,5 +316,157 @@ describe('Notifications', () => {
       .set(as(ada))
       .send({ email_notifications: 'yes' })
       .expect(400);
+  });
+
+  describe('what the preferences decide', () => {
+    const ALL_ON = {
+      email_notifications: true,
+      sms_notifications: true,
+      push_notifications: true,
+      weekly_reports: true,
+    };
+    const prefer = (user: TestUser, changes: Partial<typeof ALL_ON>) =>
+      api()
+        .put('/api/v1/notifications/preferences')
+        .set(as(user))
+        .send({ ...ALL_ON, ...changes })
+        .expect(200);
+    const policy = () => ctx.app.get(NotificationPolicy);
+    const kinds = Object.keys(NOTICE_RULES) as NoticeKind[];
+    /** The kinds whose email this person would be sent. */
+    const emailed = async (userId: string | null) => {
+      const allowed: NoticeKind[] = [];
+      for (const kind of kinds) if (await policy().maySend(kind, userId)) allowed.push(kind);
+      return allowed;
+    };
+    const without = (...off: NoticeKind[]) => kinds.filter((kind) => !off.includes(kind));
+    const TRANSACTIONAL: NoticeKind[] = [
+      'account.setup',
+      'account.password_reset',
+      'account.security',
+      'application.link',
+      'application.progress',
+      'application.entry_test',
+      'application.decision',
+      'application.onboarding',
+      'staff.email',
+      'certificate.issued',
+    ];
+
+    it('sends someone who never saved any everything but the email copies', async () => {
+      expect(await emailed(ada.id)).toEqual(without('notification.copy'));
+      // Someone with no account (an outside guest at a meeting) is treated the same.
+      expect(await emailed(null)).toEqual(without('notification.copy'));
+    });
+
+    it('lets each switch stop its own emails and no others', async () => {
+      await prefer(ada, { push_notifications: false });
+      expect(await emailed(ada.id)).toEqual(without('session.reminder', 'assessment.reminder'));
+
+      await prefer(ada, { weekly_reports: false });
+      expect(await emailed(ada.id)).toEqual(without('assessment.graded'));
+
+      await prefer(ada, { sms_notifications: false });
+      expect(await emailed(ada.id)).toEqual(without('notification.copy'));
+
+      await prefer(ada, {});
+      expect(await emailed(ada.id)).toEqual(kinds);
+      // One person's choices are theirs alone.
+      expect(await emailed(bola.id)).toEqual(without('notification.copy'));
+    });
+
+    it('never switches transactional mail off, and the email switch stops all the rest', async () => {
+      await prefer(ada, { email_notifications: false });
+      expect(await emailed(ada.id)).toEqual(TRANSACTIONAL);
+      await prefer(ada, {
+        email_notifications: false,
+        sms_notifications: false,
+        push_notifications: false,
+        weekly_reports: false,
+      });
+      expect(await emailed(ada.id)).toEqual(TRANSACTIONAL);
+      // The inbox has no switch.
+      expect(await policy().maySend('session.reminder', ada.id, 'in_app')).toBe(true);
+    });
+
+    it('answers for many people at once, keeping their order', async () => {
+      await prefer(ada, { push_notifications: false });
+      const people = [
+        { userId: ada.id, tag: 'ada' },
+        { userId: null, tag: 'guest' },
+        { userId: bola.id, tag: 'bola' },
+      ];
+      const tags = async (kind: NoticeKind) =>
+        (await policy().recipients(kind, people)).map((person) => person.tag);
+      expect(await tags('session.reminder')).toEqual(['guest', 'bola']);
+      expect(await tags('session.scheduled')).toEqual(['ada', 'guest', 'bola']);
+      expect(await tags('notification.copy')).toEqual(['ada']);
+      expect(await tags('account.password_reset')).toEqual(['ada', 'guest', 'bola']);
+    });
+  });
+
+  describe('email copies', () => {
+    const copiesTo = (user: TestUser) =>
+      ctx.prisma.emailOutbox.findMany({
+        where: { toEmail: user.email, templateKey: 'notification-copy' },
+      });
+    const wants = (user: TestUser, changes: Record<string, boolean> = {}) =>
+      api()
+        .put('/api/v1/notifications/preferences')
+        .set(as(user))
+        .send({
+          email_notifications: true,
+          sms_notifications: true,
+          push_notifications: true,
+          weekly_reports: true,
+          ...changes,
+        })
+        .expect(200);
+
+    it('go to nobody unless they asked, and then once, with the notification as written', async () => {
+      await wants(ada);
+      const draft = await create(admin, { action_url: '/student/schedule' });
+      expect(await ctx.prisma.emailOutbox.count()).toBe(0);
+
+      await api()
+        .post(`/api/v1/notifications/${draft.notification_id}/send`)
+        .set(as(admin))
+        .expect(200);
+      const [copy, ...more] = await copiesTo(ada);
+      expect(more).toEqual([]);
+      expect(copy).toMatchObject({ subject: 'Class moved', userId: ada.id, status: 'QUEUED' });
+      const payload = ctx.outbox.openPayload(copy.payloadEnc!);
+      expect(payload.data).toMatchObject({
+        Name: 'Kemi',
+        Email: ada.email,
+        Title: 'Class moved',
+        Message: 'Tomorrow’s class starts at 10:00.',
+        SenderName: 'Kemi Adebayo',
+      });
+      expect(payload.html?.Action).toContain('href="https://portal.test/student/schedule"');
+      // Everyone still has it in their inbox; only Ada asked for the email.
+      expect((await inbox(bola)).total).toBe(1);
+      expect(await copiesTo(bola)).toEqual([]);
+      expect(await copiesTo(tutor)).toEqual([]);
+
+      // A second click is refused, so nothing more is written.
+      await api()
+        .post(`/api/v1/notifications/${draft.notification_id}/send`)
+        .set(as(admin))
+        .expect(409);
+      expect(await copiesTo(ada)).toHaveLength(1);
+    });
+
+    it('are sent with "send immediately" too, and stop with the email switch', async () => {
+      await wants(ada);
+      await wants(bola, { email_notifications: false });
+      await create(admin, { send_immediately: true, message: 'Line one\n<b>Line two</b>' });
+      const [copy] = await copiesTo(ada);
+      // Stored as plain text (markup is stripped on the way in), line breaks kept.
+      expect(ctx.outbox.openPayload(copy.payloadEnc!).data.Message).toBe('Line one\nLine two');
+      expect(ctx.outbox.openPayload(copy.payloadEnc!).html?.Action).toBe('');
+      expect((await inbox(bola)).total).toBe(1);
+      expect(await copiesTo(bola)).toEqual([]);
+    });
   });
 });

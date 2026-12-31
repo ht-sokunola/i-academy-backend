@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { EmailOutbox, OutboxMessage } from '../email/email-outbox.service';
+import { NoticeKind, NotificationPolicy } from '../notifications/notification-policy.service';
 
 /** The parts of a meeting its emails need. */
 export interface MailedMeeting {
@@ -49,23 +50,29 @@ export class MeetingMailer implements OnModuleDestroy {
   private readonly logger = new Logger(MeetingMailer.name);
   private readonly pending = new Set<Promise<void>>();
 
-  constructor(private readonly outbox: EmailOutbox) {}
+  constructor(
+    private readonly outbox: EmailOutbox,
+    private readonly policy: NotificationPolicy,
+  ) {}
 
   scheduled(meeting: MailedMeeting, by: Actor): void {
-    this.tell(meeting, by, 'meeting-scheduled', `Meeting invitation: ${meeting.title}`, {
+    const kind = 'session.scheduled';
+    this.tell(kind, meeting, by, 'meeting-scheduled', `Meeting invitation: ${meeting.title}`, {
       OrganizerName: by.name,
     });
   }
 
   rescheduled(meeting: MailedMeeting, by: Actor, was: { startTime: Date; endTime: Date }): void {
-    this.tell(meeting, by, 'meeting-rescheduled', `Meeting rescheduled: ${meeting.title}`, {
+    const kind = 'session.rescheduled';
+    this.tell(kind, meeting, by, 'meeting-rescheduled', `Meeting rescheduled: ${meeting.title}`, {
       ChangedBy: by.name,
       PreviousTime: formatMeetingTime(was.startTime, was.endTime, meeting.timezone),
     });
   }
 
   cancelled(meeting: MailedMeeting, by: Actor, reason: string | null): void {
-    this.tell(meeting, by, 'meeting-cancelled', `Meeting cancelled: ${meeting.title}`, {
+    const kind = 'session.cancelled';
+    this.tell(kind, meeting, by, 'meeting-cancelled', `Meeting cancelled: ${meeting.title}`, {
       ChangedBy: by.name,
       Reason: reason || 'No reason was given.',
     });
@@ -82,6 +89,7 @@ export class MeetingMailer implements OnModuleDestroy {
   }
 
   private tell(
+    kind: NoticeKind,
     meeting: MailedMeeting,
     by: Actor,
     template: OutboxMessage['template'],
@@ -101,10 +109,11 @@ export class MeetingMailer implements OnModuleDestroy {
       ...extra,
     };
     const work = this.queue(
+      kind,
       recipients.map((person) => ({
         template,
         to: person.email,
-        userId: person.userId,
+        userId: person.userId ?? null,
         subject,
         data: { ...shared, Name: person.name?.trim() || 'there', Email: person.email },
       })),
@@ -112,11 +121,21 @@ export class MeetingMailer implements OnModuleDestroy {
     this.pending.add(work);
   }
 
-  private async queue(messages: OutboxMessage[]): Promise<void> {
+  private async queue(
+    kind: NoticeKind,
+    messages: (OutboxMessage & { userId: string | null })[],
+  ): Promise<void> {
     // Defer past the current request, so it answers before any email is written.
     await new Promise((resolve) => setImmediate(resolve));
     const ids: string[] = [];
-    for (const message of messages) {
+    let wanted: OutboxMessage[] = [];
+    try {
+      // People who switched these emails off are left out; guests have no switch.
+      wanted = await this.policy.recipients(kind, messages);
+    } catch (err) {
+      this.logger.error({ err, kind }, 'Meeting emails were not queued');
+    }
+    for (const message of wanted) {
       try {
         ids.push(await this.outbox.enqueue(message));
       } catch (err) {

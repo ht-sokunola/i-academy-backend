@@ -8,6 +8,7 @@ import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
+import { AssessmentSessionStatus } from '../../generated/prisma/enums';
 
 export const applicationInclude = {
   cohort: {
@@ -36,6 +37,16 @@ export type ApplicationRow = Prisma.ApplicationGetPayload<{ include: typeof appl
  * reviewers' notes; `anonymous` holds only the id and sees where the application stands.
  */
 export type Viewer = 'staff' | 'applicant' | 'anonymous';
+
+/**
+ * The applicant's latest attempt at the entry test: none yet, one still open, one handed in,
+ * or one whose time ran out before it was handed in.
+ */
+export interface EntryTestProgress {
+  state: 'not_started' | 'in_progress' | 'submitted' | 'expired';
+  startedAt: string | null;
+  submittedAt: string | null;
+}
 
 /** Keys of `metadata` that only this service writes. Callers cannot set or change them. */
 export const RESERVED_METADATA_KEYS = [
@@ -213,6 +224,32 @@ export class ApplicationStore extends PrismaRepository {
           }))
         : [],
       documents,
+      // One application at a time: a list does not need it and would pay a query per row.
+      ...(options.list ? {} : { entryTest: await this.entryTestOf(row.id) }),
+    };
+  }
+
+  /**
+   * Where the applicant's entry test stands, read from their latest attempt. An attempt is
+   * marked in the request that submits it, so `submitted` is true from that moment: the
+   * applicant's page can say so without waiting for the application's status to move on.
+   */
+  async entryTestOf(applicationId: string): Promise<EntryTestProgress> {
+    const latest = await this.db.assessmentSession.findFirst({
+      where: { assignment: { applicationId } },
+      orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+      select: { status: true, startedAt: true, completedAt: true },
+    });
+    if (!latest) return { state: 'not_started', startedAt: null, submittedAt: null };
+    const submitted = latest.status === AssessmentSessionStatus.COMPLETED;
+    return {
+      state: submitted
+        ? 'submitted'
+        : latest.status === AssessmentSessionStatus.EXPIRED
+          ? 'expired'
+          : 'in_progress',
+      startedAt: latest.startedAt.toISOString(),
+      submittedAt: submitted ? (latest.completedAt?.toISOString() ?? null) : null,
     };
   }
 

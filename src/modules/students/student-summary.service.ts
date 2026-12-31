@@ -55,10 +55,61 @@ export class StudentSummaryService extends PrismaRepository {
   }
 
   /**
+   * The newest `limit` students matching `where` as flat rows, and how many match in all. Only
+   * what a spreadsheet needs is read, so thousands of rows stay cheap.
+   */
+  async exportRows(where: Prisma.StudentWhereInput, limit: number) {
+    const [rows, total] = await Promise.all([
+      this.db.student.findMany({
+        where,
+        select: {
+          id: true,
+          studentNumber: true,
+          status: true,
+          enrollmentDate: true,
+          user: {
+            select: {
+              email: true,
+              profile: { select: { firstName: true, lastName: true, phone: true } },
+            },
+          },
+          cohort: { select: { name: true } },
+          track: { select: { name: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      }),
+      this.db.student.count({ where }),
+    ]);
+    const names = await this.namesFromApplications(rows);
+    return {
+      total,
+      rows: rows.map((row) => {
+        const profile = row.user.profile;
+        const fallback = names.get(row.user.email);
+        return {
+          id: row.id,
+          studentNumber: row.studentNumber,
+          firstName: profile?.firstName || fallback?.firstName || null,
+          lastName: profile?.lastName || fallback?.lastName || null,
+          email: row.user.email,
+          phone: profile?.phone ?? fallback?.phone ?? null,
+          status: row.status,
+          cohort: row.cohort?.name ?? null,
+          track: row.track?.name ?? null,
+          enrollmentDate: row.enrollmentDate.toISOString(),
+        };
+      }),
+    };
+  }
+
+  /**
    * A student made from an application may have no profile yet. The list shows the name they
    * applied with meanwhile; it does not write one.
    */
-  private async namesFromApplications(rows: StudentRow[]): Promise<Map<string, Names>> {
+  async namesFromApplications(
+    rows: { user: { email: string; profile: { firstName: string } | null } }[],
+  ): Promise<Map<string, Names>> {
     const emails = rows.filter((row) => !row.user.profile?.firstName).map((row) => row.user.email);
     if (!emails.length) return new Map();
     const applications = await this.db.application.findMany({

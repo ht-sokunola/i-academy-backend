@@ -13,7 +13,7 @@ module. Update the status as modules land.
 | cohorts           | `/api/v1/cohorts`           | 6      | **Ported**                         |
 | application-forms | `/api/v1/application-forms` | 5      | **Ported**                         |
 | applications      | `/api/v1/applications`      | 18     | **Ported**                         |
-| students          | `/api/v1/students`          | 17     | Ported                             |
+| students          | `/api/v1/students`          | 18     | Ported                             |
 | tutors            | `/api/v1/tutors`            | 7      | Ported                             |
 | resources         | `/api/v1/resources`         | 6      | Ported                             |
 | email-templates   | `/api/v1/email-templates`   | 7      | Ported                             |
@@ -53,6 +53,7 @@ has_next, has_previous }`) that the screens' hooks and types already use. See de
 | `PUT /assessments/sessions/:id/answers`, `POST …/:id/submit`, `GET …/:id`, `POST …/:id/events`, `POST /assessments/submit` | The taker | A signed-in taker's session answers only to them; an applicant's to whoever holds its id. |
 | `GET /assessments/sessions/:id/events`, `GET …/:id/summary`                                                                | Staff     |                                                                                           |
 | `GET /assessments/my-assignments`                                                                                          | Signed in |                                                                                           |
+| `GET /assessments/my-assignments/:id`                                                                                      | Signed in | One row of the list above, same shape. 404 unless it is the caller's own (staff too).     |
 
 What the frontend has to change at cutover:
 
@@ -82,23 +83,78 @@ to `ASSESSMENT_SCHEDULED`. Not built yet: the reminder, expired and graded email
 
 All under `/api/v1/meetings`. Admin means admin or super admin; staff adds trainers and tutors.
 
-| Route                                                | Who                                                        | Notes                                                                                                                                                                                                                                                                               |
-| ---------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /provider`                                      | Admin                                                      | Active provider and, per provider, which fields are saved. Secrets are never returned                                                                                                                                                                                               |
-| `PUT /provider`                                      | Admin                                                      | Choose `zoom`, `google_meet` or `teams` and save its credentials; checked with the provider before saving                                                                                                                                                                           |
-| `POST /provider/test`                                | Admin                                                      | Re-checks the saved credentials of the active provider                                                                                                                                                                                                                              |
-| `GET /`, `GET /cohort/:cohortId`                     | Signed in                                                  | `skip`, `limit`, `search`, `status`. Admins see all; trainers and tutors their tracks; students only meetings they are invited to                                                                                                                                                   |
-| `GET /me`, `GET /upcoming`                           | Signed in                                                  | Meetings the caller organises or is invited to                                                                                                                                                                                                                                      |
-| `POST /`, `POST /adhoc`                              | Staff                                                      | Creates the call on the active provider. 422 `MEETING_PROVIDER_NOT_SET` when none is chosen. Participants are emailed                                                                                                                                                               |
-| `GET /:id`                                           | Invited or staff                                           | The host link and the participant list are for the organiser and admins                                                                                                                                                                                                             |
-| `PUT /:id`                                           | Organiser or admin                                         | Title, description, and `start_time`, `end_time`, `timezone` to reschedule: the call is moved on the provider it was made on first, and a refusal (422 `MEETING_PROVIDER_FAILED`) saves nothing. 422 `MEETING_CANCELLED` once cancelled; 400 once started. Participants are emailed |
-| `DELETE /:id`                                        | Organiser or admin                                         | Cancels on the provider, once. Optional `?reason=` (500 characters) is saved and goes in the cancellation email                                                                                                                                                                     |
-| `GET                                                 | POST /:id/participants`, `DELETE /:id/participants/:email` | Organiser or admin                                                                                                                                                                                                                                                                  |                    |
-| `GET /:id/attendance`, `GET /:id/attendance/summary` | Staff                                                      |                                                                                                                                                                                                                                                                                     |
-| `PUT /:id/attendance/:email`                         | Organiser or admin                                         | Manual mark                                                                                                                                                                                                                                                                         |
-| `POST /:id/attendance/sync`                          | Organiser or admin                                         | Pulls join and leave times from Zoom or Teams, matches them to invitees by email, then re-judges. 422 `SERVICE_UNAVAILABLE` with the reason when the provider has no report yet, lacks the permission, or is Google Meet                                                            |
-| `GET                                                 | PUT /attendance-settings`                                  | Staff to read, admin to change                                                                                                                                                                                                                                                      | Global thresholds  |
-| `GET                                                 | PUT                                                        | DELETE /attendance-settings/:id`, `POST /attendance-recompute/:id`                                                                                                                                                                                                                  | Organiser or admin | Per-meeting thresholds |
+| Route                                                | Who                                                        | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /provider`                                      | Admin                                                      | Active provider and, per provider, which fields are saved. Secrets are never returned                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `PUT /provider`                                      | Super admin                                                | Choose `zoom`, `google_meet` or `teams` and save its credentials; checked with the provider before saving                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `POST /provider/test`                                | Super admin                                                | Re-checks the saved credentials of the active provider                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `GET /`, `GET /cohort/:cohortId`                     | Signed in                                                  | `skip`, `limit`, `search`, `status`. Admins see all; trainers and tutors their tracks; students only meetings they are invited to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `GET /me`, `GET /upcoming`                           | Signed in                                                  | Meetings the caller organises or is invited to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `POST /`, `POST /adhoc`                              | Staff                                                      | Creates the call on the active provider. 422 `MEETING_PROVIDER_NOT_SET` when none is chosen. Participants are emailed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `GET /:id`                                           | Invited or staff                                           | The host link and the participant list are for the organiser and admins                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `PUT /:id`                                           | Organiser or admin                                         | Title, description, and `start_time`, `end_time`, `timezone` to reschedule: the call is moved on the provider it was made on first, and a refusal (422 `MEETING_PROVIDER_FAILED`) saves nothing. 422 `MEETING_CANCELLED` once cancelled; 400 once started. Participants are emailed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `DELETE /:id`                                        | Organiser or admin                                         | Cancels on the provider, once. Optional `?reason=` (500 characters) is saved and goes in the cancellation email                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `GET                                                 | POST /:id/participants`, `DELETE /:id/participants/:email` | Organiser or admin                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |                    |
+| `GET /attendance/overview`                           | Staff                                                      | The attendance page. `page`, `limit`, `search` (title), `cohort_id`, `state` (`upcoming`, `in_progress`, `needs_entry`, `recorded`), `period` (`today` on the meeting's own clock, `week`). `data`: non-cancelled meetings in the caller's scope (admins all; trainers and tutors those they organise, are invited to, or whose track they teach) with `expected_count`, `attended_count`, `unmarked_count`, `attendance_rate`, `state`, `can_manage`. Beside it: `pagination`; `stats` (`overall_attendance_rate` = attended out of marked places in ended meetings, null when nothing is marked; `below_threshold_count`; `sessions_today`; `sessions_needing_entry`); `at_risk` (`threshold` = the global `course_min_attendance_percentage`, default 75, `count`, and up to 100 `students` whose share of marked sessions attended is below it, lowest first); `cohorts` for the filter. `cohort_id` narrows the figures too; the other filters narrow only the list |
+| `GET /:id/attendance`, `GET /:id/attendance/summary` | Staff                                                      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `PUT /:id/attendance/:email`                         | Organiser or admin                                         | Manual mark                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `POST /:id/attendance/sync`                          | Organiser or admin                                         | Pulls join and leave times from Zoom or Teams, matches them to invitees by email, then re-judges. 422 `SERVICE_UNAVAILABLE` with the reason when the provider has no report yet, lacks the permission, or is Google Meet                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `GET                                                 | PUT /attendance-settings`                                  | Staff to read, super admin to change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Global thresholds  |
+| `GET                                                 | PUT                                                        | DELETE /attendance-settings/:id`, `POST /attendance-recompute/:id`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Organiser or admin | Per-meeting thresholds |
+
+Attendance rules, as changed in decision 27:
+
+- `course_min_attendance_percentage` (0 to 100, default 75) is a new global rule: the share of
+  their marked sessions a student must attend across the course. It is the `at_risk.threshold`
+  and decides `stats.below_threshold_count`. `min_attendance_percentage` keeps its one meaning:
+  the share of a single session someone must stay for to count as present at it.
+- `GET /attendance-settings` and `GET /attendance-settings/:id` return it (a meeting always
+  shows the global value). `PUT /attendance-settings` (super admin) changes it.
+  `PUT /attendance-settings/:id` refuses it with 400, `field: course_min_attendance_percentage`.
+- `PUT /attendance-settings` and `PUT /attendance-settings/:id` now change only the rules that
+  are sent. Before, any rule left out of the body went back to its default.
+
+Attendance comes from meetings everywhere (decision 28):
+
+- `GET /meetings`, `/me`, `/upcoming`, `/cohort/:cohortId` and `GET /meetings/:id` add
+  `my_attendance` to each meeting. For a student invited to it:
+  `{ status: 'unmarked' | 'present' | 'absent', attended: boolean | null, join_time, leave_time }`.
+  `null` for staff and for a student who can see the meeting but is not invited. It is the
+  viewer's own mark only; `participants` stays empty for them.
+- `GET /students/:id/attendance` now lists the ended, non-cancelled meetings the student was
+  invited to and has been marked for, newest first. Each row is
+  `{ id, meetingId, title, sessionDate (the meeting's start), endTime, timezone, status, joinTime, leaveTime }`
+  with `status` `PRESENT` or `ABSENT`. Gone from the row: `enrollment`, `notes`, `recordedAt`.
+  `status=LATE` and `status=EXCUSED` are accepted and find nothing; the `enrollmentId` filter
+  is removed (400 if sent). Who may read it is unchanged.
+- `GET /students` `averages.attendanceRate` and `attendanceRecords` are the listed students'
+  attended and marked meeting places. Same names, same nulls.
+- `GET /reports`: `metrics.overallAttendanceRate` and `attendanceRecords`,
+  `cohortAttendance[]` and `attendanceTrend[]` count meeting places. `attendanceTrend[]` gains
+  `records` and groups by the week the meeting started.
+- Removed: `POST /students/:id/attendance` and `PATCH /students/:id/attendance/:attendanceId`
+  (both now 404). They wrote the old course register, which nothing reads, and no portal
+  screen calls them. A mark is made or changed with `PUT /meetings/:id/attendance/:email`.
+- The dashboards read the same meeting places (`GET /dashboard`, `/dashboard/student`,
+  `/dashboard/trainer`). The rates keep their names and stay numbers; each gains the count
+  behind it so 0% can be told from nothing marked:
+  - Admin, cohort phase: `metrics.attendanceRecords` beside `metrics.attendanceRate`.
+    `attendanceSummary` is `{ present, absent }`; `late` and `excused` are gone, because a
+    meeting records neither.
+  - Student: `metrics.attendanceRecords` beside `metrics.attendanceRate`. `upcomingSessions`
+    is the next five meetings they are invited to that have not ended or been cancelled:
+    `{ id (the meeting), title, sessionDate (its start), endTime, timezone }`. Gone from the
+    row: `courseTitle`, `status`.
+  - Trainer: `metrics.attendanceRecords` beside `metrics.averageAttendanceRate`.
+    `metrics.sessionsThisWeek` counts non-cancelled meetings starting this week that they
+    organise, are invited to, or that are for a track they teach (it counted register rows).
+  - `recentActivity` and `recentStudentActivity`: an attendance item is one marked place,
+    `detail` reads `Marked present at <meeting title>` or `Marked absent at <meeting title>`,
+    `recordedAt` is the meeting's end (a mark has no time of its own), and `id` is
+    `<meetingId>:<userId>`.
+- `GET /dashboard/superadmin`: `apiHealth`, `requestTrend` and `recentErrors` leave out audit
+  rows whose method is `GET`. The audit log holds every change plus the few reads worth a
+  record (today, student exports); those reads are not changes and are not in these figures.
 
 ## Document verification: rebuilt in this service
 
@@ -118,6 +174,29 @@ admin; trainers and tutors have no access, as on `GET /students/:id/documents/ve
 Anyone but an admin or the owner gets 404 for a document, so ids cannot be probed. The outside
 service's response fields were never read by any screen (`documentApi` in the portal has no
 caller), so the shapes above are this service's own, in the outside service's snake_case.
+
+## Certificates: new in this service
+
+All under `/api/v1/certificates` (decision 29). The old API had nothing here; the portal's
+certificate pages were placeholders. Admin means admin or super admin. Bodies and queries are
+camelCase, as on `/students`.
+
+| Route                                | Who                                     | Notes                                                                                                                                                                                                                                                                                              |
+| ------------------------------------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                              | Admin; trainers and tutors (own tracks) | `page`, `limit`, `status` (`ISSUED` \| `REVOKED`), `cohortId`, `trackId`, `studentId`, `search` (recipient name, certificate number or student number). Paged list, newest first, plus `stats: { ISSUED, REVOKED }` for the same scope whatever the status filter                                  |
+| `GET /mine`                          | Any signed-in user                      | The caller's own certificates as a plain array, revoked ones included and marked. Empty for anyone who is not a student. No `issuedByName` / `revokedByName`                                                                                                                                       |
+| `GET /candidates?cohortId=&trackId=` | Admin                                   | `{ eligible: [{ studentId, studentNumber, name }], skipped: [{ …, reason, message }] }`: what a bulk issue would do, without doing it. `reason` is `NOT_GRADUATED`, `ALREADY_CERTIFIED` or `NO_NAME`                                                                                               |
+| `GET /verify/:code`                  | Public, 30 a minute per address         | `{ status, serial, title, recipientName, trackName, cohortName, issuedAt, revokedAt }` and nothing else: no ids, contact details, student number, staff names or revocation reason. The code is read without dashes, spaces or case. 404 `NOT_FOUND` for anything else, a serial or an id included |
+| `POST /`                             | Admin                                   | `{ studentId, title? }`. 201 with the certificate. The student must be `GRADUATED` (422 `INVALID_STATUS_CHANGE`), placed in a cohort and track and have a name (400); 409 `CONFLICT` while they hold a live one for that cohort and track. Queues the `certificate-issued` email                   |
+| `POST /bulk`                         | Admin                                   | `{ cohortId, trackId, title? }`. 200 `{ issued: [certificate], skipped: [as candidates] }`. Each certificate is its own transaction. Running it again issues nothing new                                                                                                                           |
+| `GET /:id`                           | Admin, the track's teachers, the holder | The certificate. Anyone else gets 404, so ids cannot be probed. Staff also get `issuedByName` and `revokedByName`                                                                                                                                                                                  |
+| `GET /:id/pdf`                       | Same as `GET /:id`                      | `application/pdf`, `Content-Disposition: attachment; filename="<serial>.pdf"`, one A4 landscape page made on request and never stored. 409 `CONFLICT` once revoked. Not public: see decision 29                                                                                                    |
+| `POST /:id/revoke`                   | Admin                                   | `{ reason }` (5 to 500 characters). 200 with the certificate, now `REVOKED` with `revokedAt` and `revokedReason`. 409 if already revoked. No email                                                                                                                                                 |
+
+A certificate is `{ id, code, serial, title, status, recipientName, trackName, cohortName,
+studentId, studentNumber, cohortId, trackId, issuedAt, revokedAt, revokedReason, verifyUrl }`.
+`verifyUrl` is `WEB_BASE_URL/verify/<code>`, the portal's public page. Issue, bulk issue and
+revoke are POSTs, so each is a row in the audit log like every other change.
 
 ## Dropped: `POST /api/v1/api-keys/generate`
 
@@ -186,6 +265,10 @@ the old API is switched off.
   - `POST /applications/:id/submit-assessment` needs a completed attempt; the old route moved
     any scheduled application on without one. It is safe to repeat.
   - `PATCH /applications/:id` merges `metadata` instead of replacing it.
+  - `GET /applications/:id` (owner and admins; not the anonymous view, not the list) returns
+    `entryTest`: `{ state, startedAt, submittedAt }` from the applicant's latest attempt, with
+    `state` one of `not_started`, `in_progress`, `submitted`, `expired`. It reads `submitted`
+    from the request that submits the attempt, whatever the application's `status`.
   - A track sent with an application must be one the cohort offers.
   - Document reviews: an unknown document id answers 404 (it was skipped); files an admin
     attached no longer hold up enrolment; a student is moved only while still onboarding.
@@ -206,8 +289,8 @@ the old API is switched off.
     as well; recording stays with admins and the student's teachers.
   - `POST /students` and a change of cohort or track refuse a track the cohort does not offer.
     A student number already in use answers 409 on `studentNumber`.
-  - `POST /students/:id/attendance` answers 409 for a session already recorded (it was a
-    database error).
+  - `POST /students/:id/attendance` answered 409 for a session already recorded (it was a
+    database error). The route has since been removed; see the attendance section above.
   - Documents: PDF, images and Office files up to the upload limit, 30 per student. Deleting
     one also removes the file from storage.
   - `POST /students/:id/documents/verify` marks the PDFs `pending` again; the worker reads
@@ -218,6 +301,28 @@ the old API is switched off.
   - `POST /students/import`: imported graduates get no password and set one through "forgot
     password". Rows whose email already has a student record are counted as skipped.
   - Enrolment after document approval now activates a pending account (see applications).
+  - `GET /students` also sends `averages` beside `stats`, for the same students (the caller's
+    scope, the cohort and track filter; not the status filter or the search):
+    `attendanceRate` (present or late out of all recorded course sessions, one decimal),
+    `attendanceRecords`, `averageScore` (mean of recorded progress scores) and `scoreRecords`.
+    A figure is `null` when nothing is recorded, never 0.
+  - New: `GET /students/export` (staff). Takes the list's `status`, `cohortId`, `trackId` and
+    `search`, no `page` or `limit` (400 if sent). Same scope as the list: admins all, trainers
+    and tutors their tracks. `data` is `{ students, total, limit, truncated }`; each student is
+    a flat row (`id`, `studentNumber`, `firstName`, `lastName`, `email`, `phone`, `status`,
+    `cohort` and `track` by name, `enrollmentDate`). At most 5,000 rows, newest first;
+    `truncated` is true and `total` gives the full count when more match. JSON, not CSV: the
+    portal builds the file, so the one formula-injection guard stays in `lib/csv.ts`.
+  - Every successful `GET /students/export` writes one `audit_logs` row (decision 25): the
+    person, their role, `GET`, status, duration, IP, and a `path` of
+    `/api/v1/students/export?rows=…&total=…&truncated=…` followed by the filters that were sent
+    (`cohortId`, `trackId`, `status`, `search`). Never the rows. It shows in `GET /audit-logs`
+    (`?path=students/export`). A refused export (400, 401, 403) writes nothing.
+  - `GET /students/:id` returns `applicationId`: the application the student came from, or
+    `null` (added by hand, imported, or never matched). Always `null` for the student's
+    teachers. Set when an admission offer is accepted; older rows were filled in by migration
+    `20261231120000_link_students_to_applications` (from the application's
+    `metadata.studentId`, else by email where exactly one application and one student match).
 - **Tutors.**
   - `GET /tutors/:id` also answers the tutor themselves, by tutor id or user id. It was
     admin-only, so the portal's trainer profile page and `useTutorTracks` always got 403.
@@ -265,7 +370,8 @@ the old API is switched off.
   - `GET /dashboard/student` and `GET /dashboard/trainer` find the caller's record from their
     account; nothing is taken from the token beyond the user id.
   - Super admin `apiHealth`, `requestTrend` and `recentErrors` cover changes (POST, PUT, PATCH,
-    DELETE), because the audit log no longer records reads. `emailHealth` counts every email of
+    DELETE). The audit log records those and a few noted reads (student exports), which these
+    figures leave out. `emailHealth` counts every email of
     the last 30 days from the outbox, not only bulk messages.
   - Weeks, months and hours follow the academy's time zone (`EMAIL_TIMEZONE`), not the server's.
   - Trainer `assignedCohorts[].trackName` lists every track the person teaches in that cohort,
@@ -283,6 +389,19 @@ the old API is switched off.
   - `applicationTrend` always has six months; `attendanceTrend` items gain `weekStart`
     (`YYYY-MM-DD`, the Monday) beside `period`.
   - `assessmentPerformance` is ordered by milestone name and capped at fifty.
+  - One meaning per word (decision 26). "Enrolled" is a student whose status is `ENROLLED`:
+    `metrics.totalStudents` is renamed `metrics.enrolledStudents`. The funnel's last stage,
+    which counts applications at `ADMISSION_ACCEPTED`, is now `Admission accepted` (was
+    `Enrolled`), and `applicationTrend[].enrolled` is renamed `accepted`. Funnel stage names are
+    in sentence case: `Applications received`, `Under review`, `Assessed`, `Offers extended`,
+    `Admission accepted`.
+  - Every rate carries the number of records behind it, so 0% can be told from nothing
+    recorded. `metrics` gains `enrollments`, `gradedRecords` and `attendanceRecords`;
+    `cohortProgress[]` gains `progressRecords` (milestone records), `enrollments` and
+    `gradedRecords`; `cohortAttendance[]` gains `records`. The rates stay numbers (0 when there
+    is nothing to divide by).
+  - No colours in the body: `applicationFunnel[].fill`, `applicationStatus[].color` and
+    `gradeDistribution[].color` are gone. The portal colours by theme token.
 - **File downloads (`/api/storage/download`)**
   - There is no download route. Wherever the API lists a file (application, student and tutor
     documents, avatars, resources, form uploads) it returns a `url` that works for 15 minutes
@@ -313,5 +432,67 @@ the old API is switched off.
     id or its exact name.
   - Not built: `/subscriptions` (browser push), `/stats`, `/sessions`. No screen calls them.
     `scheduled_at` and `data` are rejected.
-  - Preferences are stored for all four switches; none of them changes delivery yet, because
-    the inbox is the only channel.
+  - Preferences: the four stored switches now decide which optional emails a person gets
+    (decision 30). The request and response fields are unchanged. What each governs:
+    - `email_notifications` (default on): session invitations, changes and cancellations; a new
+      assessment; an assessment that closed unattempted. It is also the master switch: off stops
+      every optional email.
+    - `push_notifications` (default on): reminders, by email. A session about to start, an
+      assessment about to close. There is no browser push.
+    - `weekly_reports` (default on): the score by email once an assessment is marked. There is
+      no weekly report.
+    - `sms_notifications` (default off): an email copy of each notification staff send to the
+      person's portal inbox. There is no SMS.
+    - Never switchable: account set-up, password reset, account locked, the application link
+      and every email about an application (received, entry test, decision, onboarding,
+      documents), an email staff write from the Communication screens, a certificate.
+    - The inbox itself has no switch: a sent notification always lands there.
+  - `POST /:id/send` and `POST /` with `send_immediately` also queue the email copies, in the
+    same transaction as the delivery. The response is unchanged.
+- **Emails sent on a timer (decision 30)**. No routes; the worker's `notices` queue.
+  - Meeting reminder (`meeting-reminder`): to everyone invited, organiser and outside guests
+    included, `MEETING_REMINDER_MINUTES` before the start (default 60; 0 sends none). Checked
+    every minute. A cancelled meeting gets none; a moved one is reminded at its new time; a
+    meeting scheduled or changed inside the lead time gets none, because the email about that
+    change has just gone.
+  - Students' assessments, checked every five minutes, behind `ASSESSMENT_NOTICES_ENABLED` and
+    using `ASSESSMENT_REMINDER_DAYS` like the applicants' emails: open
+    (`student-assessment-assigned`, to those the publication assigned), closing soon
+    (`student-assessment-reminder`), closed without an attempt (`student-assessment-expired`)
+    and the score per marked attempt (`student-assessment-graded`). Each looks back one day
+    at most.
+  - Every one of these is written once per occasion (a keyed outbox row) and asks the
+    preferences first.
+- **Audit log (decision 31)**, `/api/v1/audit-logs`
+  - `GET /` is now for admins as well as the super admin. An admin gets a narrower view,
+    enforced in the query: nothing by or about super admins, nothing on system routes
+    (`/role-permissions`, `/meetings/provider`, `/system/`), no anonymous `/auth/` requests,
+    and no `ipAddress` or `userAgent` keys on any row. `counts` describe the same view.
+  - New filters beside `userId`, `method`, `path`, `statusCode`, `statusMin`, `statusMax`,
+    `startDate`, `endDate`: `actor` (part of the email), `role`, `search` (email or path).
+  - New: `GET /export` (super admin, admin). The list's filters; `page` and `limit` are
+    ignored. `data` is `{ logs, total, limit, truncated }`, newest first, at most 5,000 rows,
+    in the caller's view. Each successful export writes one `audit_logs` row:
+    `/api/v1/audit-logs/export?rows=…&total=…&truncated=…` followed by the filters sent.
+- **At-risk students (decision 32)**
+  - New: `GET /students/at-risk` (staff; trainers and tutors their tracks). `page`, `limit`,
+    `cohortId`, `trackId`, `search`; no `status` (400). Paged list, most reasons first, of
+    `{ id, studentNumber, status, user: { id, email, firstName, lastName }, cohort, track,
+attendance: { attended, marked, rate } | null, assessments: { passed, failed, missed,
+concluded, passRate } | null, reasons: [...] }`. A reason is
+    `{ code: 'attendance_below_minimum', attended, marked, rate, minimum }` or
+    `{ code: 'assessments_failed' | 'assessments_missed', count, concluded, passRate, minimum }`.
+    Beside `data`: `counts: { students, atRisk, measured, notMeasured }` and
+    `thresholds: { attendancePercentage, assessmentPassPercentage }`.
+  - `GET /students` also sends `atRisk` (a number) beside `stats`, for the same students as
+    `stats`: the caller's scope and the cohort and track filter, not the status or search.
+  - `GET /dashboard` (cohort phase) and `GET /dashboard/trainer` add `metrics.atRiskStudents`.
+- **System (decision 33)**, `/api/v1/system`
+  - New: `GET /health/detail` (super admin only). `{ status: 'ok' | 'degraded' | 'down',
+checkedAt, app: { version, environment, uptimeSeconds, startedAt, nodeVersion },
+database: { reachable, latencyMs }, redis: { reachable, latencyMs },
+migrations: { applied, failed, pending }, worker: { connected }, failedJobs,
+queues: [{ name, reachable, waiting, active, failed, delayed, oldestWaitingAgeSeconds,
+workers }], email: { transport }, storage: { driver }, ai: { provider, configured },
+meetings: { provider } }`. Names and counts only; never a secret or connection string.
+    `/health/live` and `/health/ready` are unchanged and public.

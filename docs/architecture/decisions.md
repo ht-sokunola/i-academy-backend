@@ -516,3 +516,246 @@ with no portal account was left with a half-made session that had no role or tok
 _Not done._ Neither provider has been used with real credentials: none are configured here.
 The Microsoft verifier is tested against tokens signed in the test with a local key, the Google
 one only through its stub. Personal Microsoft accounts (outlook.com) cannot sign in.
+
+## 25. A bulk export of personal data is audited, in the same log as every change
+
+The audit log records changes (POST, PUT, PATCH, DELETE). `GET /students/export` is a read, but
+it hands out names, emails and phone numbers by the thousand, so it is recorded too. A handler
+calls `auditRead(res, note)` (in `audit.middleware.ts`) and the middleware then writes its usual
+row for that request: person, role, status, duration, IP and user agent. The note (rows sent,
+total matching, truncated or not, and the filters used) is stored after the path as a query
+string, because `audit_logs` has no column for details and this round made no schema change.
+Never the rows. A refused export writes nothing: nothing left the building.
+
+_Not done._ A `details` JSON column would be the better home for the note than the path, which
+is cut at 500 characters (each value at 100). The search text someone typed is stored as a
+filter; it can be a name or an email. Other exports (applications, alumni) are not audited yet.
+The super admin dashboard's "API health" counts now include these reads.
+
+## 26. One meaning per word in the reports, and a record count beside every rate
+
+"Enrolled" means a student whose status is `ENROLLED`. The funnel's last stage and the monthly
+trend counted applications at `ADMISSION_ACCEPTED` under the same word, so one page could show
+"Enrolled 1" and "Enrolled students 0" (someone who accepted is still onboarding). Those are
+now called what they count: `Admission accepted` and `accepted`; the headline figure is
+`metrics.enrolledStudents`.
+
+Each rate is returned with the number of records behind it (`attendanceRecords`, `records`,
+`progressRecords`, `enrollments`, `gradedRecords`), so the portal shows "nothing recorded"
+where there is nothing to divide by and keeps 0% for a real zero. The rates stay numbers.
+The hex colours on funnel, status and grade rows are removed: nothing read them, and how a
+figure looks belongs to the portal's theme.
+
+## 27. The course minimum attendance is its own rule
+
+`min_attendance_percentage` is the share of one session someone must stay for to count as
+present. The attendance overview also used it as the share of sessions a student must attend,
+which is a different question with a different sensible value. That is now
+`course_min_attendance_percentage` (default 75), stored with the other global rules in
+`meeting_attendance_settings.values` (JSON, so no migration). Only the super admin changes it,
+and a meeting cannot override it: it is about the whole course.
+
+Saving rules used to reset every rule that was not in the request to its default, because the
+DTO carries unsent rules as `undefined`. Only the rules that are sent are changed now.
+
+_Not done._ The minimum is one figure for the academy, not one per course or cohort. The other
+stored rules (`late_join_threshold_minutes`, `grace_period_minutes`, `attendance_weight` and
+the rest) are still saved and never read.
+
+## 28. Attendance is what the meetings recorded
+
+Nothing in this service creates an enrolment, so the old course register (`attendance_records`,
+keyed by enrolment) is empty and every figure read from it was permanently "nothing recorded".
+The attendance that exists is the verdict on each meeting participant. One definition of a
+counted place lives in the meetings module (`meeting-attendance.service.ts`): someone invited
+to a meeting, not its organiser, that has ended and was not cancelled, who has been marked
+present or absent. An unmarked place counts neither way. The attendance overview, the students
+list averages, a student's register (`GET /students/:id/attendance`) and the reports all count
+these through `countedPlace` and the exported `MeetingAttendance` service, which other modules
+ask by user id.
+
+A student sees their own mark on a meeting as `my_attendance`, and nobody else's.
+
+The dashboards read it the same way, and each rate carries the count of marked places behind
+it. The two routes that wrote the old register are removed.
+
+_Not done._ The old register's tables and models remain in the schema, unread. A meeting records
+present or absent only, so "late" and "excused" no longer exist anywhere in these figures.
+Attendance is per person across every meeting they were invited to; it is not split by course.
+
+## 29. Certificates are rows; the PDF is drawn on request and checked by code
+
+A certificate records that a graduate completed one track in one cohort. The row is the
+record: it copies the recipient's name and the track and cohort names when it is issued, so a
+later rename changes neither what verifies nor what prints. A student holds at most one live
+certificate per cohort and track, enforced by a partial unique index
+(`certificates_one_live_per_student_cohort_track`, written by hand in the migration because
+Prisma's schema cannot express it). Revoking keeps the row and frees the slot, so a corrected
+certificate can be issued with a new code and number.
+
+Two identifiers, for two jobs. The serial (`HTA-CERT-2026-000123`) is for people: the year of
+issue and a number from one Postgres sequence that never restarts. It is guessable, so it
+opens nothing. The code (12 symbols of Crockford base 32, 60 random bits) is what verifies:
+`GET /certificates/verify/:code` is public and rate limited, answers with the printed facts
+and the status only, and gives the same 404 for a wrong code, a serial and an id. It does not
+say why a certificate was revoked.
+
+Only a student marked `GRADUATED` can be certified, one at a time or for a whole cohort and
+track; the bulk route reports who it skipped and why, and `GET /certificates/candidates`
+shows the same split beforehand. Admins issue and revoke; trainers and tutors read their
+tracks' certificates, as with students; a student reads their own.
+
+The PDF is made by `pdfkit` (pinned at 0.20.2, the one new dependency) each time it is asked
+for and is never stored: there is no file to go stale, leak or clean up, and a revoked
+certificate simply stops being downloadable. 0.21 was tried first and put back: it depends on
+an ESM-only `fontkit`, which Node can `require` but Jest could not, so every suite that loads
+the app failed. The public verify page cannot download the PDF. A verifier needs to know the
+paper in front of them is genuine, which the facts and status answer; handing a fresh original
+to anyone who has seen the link (it is printed on the certificate and gets posted on profiles)
+would let the document be passed off by people it was not issued to.
+
+The graduate is emailed when a certificate is issued (`certificate-issued`, written to the
+outbox in the same transaction as the row). Nothing is sent on revocation: whoever revokes it
+tells the holder in their own words.
+
+_Not done._ No QR code: nothing in the dependency tree draws one, and a second dependency for
+it was not worth it; the address and code are printed as text and the address is a link. The
+PDF uses the built-in Times and Helvetica fonts, which cover Western European letters only, so
+a letter outside them prints as its base letter (ẹ as e, Ṣ as S) while the record and the
+verify page keep the name exactly; embedding a font file would fix that. There is one fixed
+layout and no signatures, templates or settings. The demo seed creates no certificates (its
+`--remove` does delete any issued to demo students since).
+
+## 30. One rule decides optional email; timed emails are swept, and written once by key
+
+_Context._ Four notification switches were saved per person and read by nothing. Students
+heard nothing by email about an assessment set for them, and nobody was reminded of a meeting.
+This round made no schema change for this work.
+
+_Decision._
+
+- `NotificationPolicy` (notifications module) is the only reader of `notification_preferences`
+  for delivery. It answers "may we send this kind to this person by this channel?" for one
+  person (`maySend`) or many (`recipients`). `NOTICE_RULES` lists every kind of message the
+  service sends and either `always` (transactional) or the stored switch that governs it.
+- The stored field names are kept, because the portal sends them, and mapped explicitly:
+
+  | Stored field          | Default | Governs                                                                                                                        |
+  | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+  | `email_notifications` | on      | Session invitation, change, cancellation; assessment open; assessment closed unattempted. Master switch for all optional email |
+  | `push_notifications`  | on      | Reminders by email: session starting soon, assessment closing soon                                                             |
+  | `weekly_reports`      | on      | The score by email when an assessment is marked                                                                                |
+  | `sms_notifications`   | off     | An email copy of notifications staff send to the portal inbox                                                                  |
+
+  Someone with no saved row, and an outside guest with no account, gets the defaults. The
+  defaults reproduce what was sent before: meeting emails go out, no copy of a notification.
+
+- Transactional, never switchable: account set-up, password reset, account locked, the
+  application link, every email about an application (received, entry test ready, reminder,
+  expired and result, decision, onboarding, rejected documents), an email staff write from the
+  Communication screens, and a certificate. Their senders are unchanged and do not ask.
+- The portal inbox is not a switchable channel. A notification is always delivered there.
+- Timed emails are not scheduled per record. The worker sweeps (`notices` queue: meetings every
+  minute, students' assessments every five) and reads each record as it stands, so a cancelled
+  or moved meeting needs no job removed or moved.
+- "Once" is enforced by the outbox's primary key: `EmailOutbox.enqueueOnce(key, …)` derives the
+  row id from a key naming the occasion (`meeting-reminder:<meeting>:<start>:<address>`,
+  `assessment-assigned:<assignment>`, `assessment-reminder:<assignment>:<closing time>`,
+  `assessment-expired:<assignment>`, `assessment-graded:<attempt>`,
+  `notification-copy:<notification>:<user>`). A second worker, a second sweep or a restart
+  inserts nothing. Outbox rows are never deleted, so the proof stays.
+- A meeting's reminders are written while its row is locked, so a cancellation either happened
+  first (and is seen) or waits for them.
+- A meeting scheduled or changed inside the lead time gets no reminder: the invitation or
+  "rescheduled" email has just said the same thing. Likewise an assessment whose whole window
+  is shorter than the reminder period gets no "closing soon" email.
+- Students' assessment emails look back one day. Turning them on, or a worker that was down,
+  never mails about old assessments; the cost is that an outage longer than a day loses them.
+
+_Consequences._ Outbox ids are no longer all time-ordered: keyed rows have hash-shaped ids, so
+order by `queuedAt` where order matters. A person who switches a kind back on while its
+occasion is still current (before the meeting starts, within the day) is then sent it.
+
+_Not done._ The preference a person saved under "SMS" or "push" before this round now means
+something else; the defaults make that harmless (SMS was off, so no copies). Any edit to a
+meeting inside the lead time, a rename included, suppresses a reminder not yet sent, because
+the row records one `updatedAt` and not when the time last changed. A student who joins a
+cohort after an assessment was published is not emailed that it is open. Applicants' entry-test
+emails stay with `AssessmentNoticesService` and its own table. No in-app notification is created
+for these events; an approved onboarding document sends nothing (the "onboarding complete"
+email covers the set); there is still no browser push, SMS or weekly report.
+
+## 31. Admins read the audit log through a narrower view, enforced in the query
+
+`GET /audit-logs` was for the super admin only. Admins now read it too, through a view the
+controller builds into the `where` clause, so no filter, search or export can reach behind it.
+Withheld from an admin:
+
+- every entry made by a super admin (`userRole`);
+- every entry whose path names a super admin's account (their user id appears in the path);
+- every entry on a system route: `/role-permissions`, `/meetings/provider`, `/system/`;
+- requests to `/auth/...` made by nobody signed in (sign-in attempts, password resets): they
+  cannot be told apart from a super admin's own;
+- the IP address and user agent of every entry. The columns are not selected, so the keys are
+  absent from an admin's rows, not null.
+
+The outcome counts are counted over the same view. `GET /audit-logs/export` returns up to 5,000
+rows for the same filters and view, as JSON for the portal to turn into CSV (as the students
+export does), and is itself audited with `auditRead`: filters and row counts, never the rows.
+
+_Not done._ The applications "Download CSV" is built in the portal from the page of rows it
+has already loaded, and the alumni area has no export at all, so neither has a backend route
+to audit. The audit log has no "resource" column: the resource is the request path. An admin
+can see that an anonymous public request happened (an application submitted) but not its IP.
+
+## 32. "At risk" is one computed definition, never stored
+
+`AtRiskService` (students module) is the only place that decides it. An `ENROLLED` student is
+at risk when either holds:
+
+- **Attendance**: the whole-percent share of their marked sessions they attended is below
+  `course_min_attendance_percentage` (decision 27). Exactly the minimum is not below it. The
+  sessions are `countedPlace` ones (decision 28), so cancelled, unfinished and unmarked
+  sessions count neither way. The attendance overview's "below the minimum" list and this use
+  the same rounded rate (`attendanceRate`).
+- **Assessments**: of the student assessments (`variant = 'track'`, not a draft) that are over
+  for them, they passed fewer than 50% (`AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE`). Passed and
+  failed come from the assignment's `passed` flag (true once any attempt passes; false when
+  scored and never passed). Missed is never scored and no longer open: `EXPIRED`, or still
+  `ASSIGNED` on a distribution that is closed or past `availableUntil`, so the answer does not
+  wait for the worker's sweep. Exactly half passed is not below the minimum. An applicant's
+  entry test never counts.
+
+Each flagged student carries `reasons`, one per cause, with the figures
+(`attendance_below_minimum`, `assessments_failed`, `assessments_missed`). A student with no
+marked session and no concluded assessment is "not measured" and never listed; the response
+says how many those are. Onboarding, graduated and withdrawn students are left out. Scope is
+the students list's: admins all, trainers and tutors the tracks they teach.
+
+It is read at `GET /students/at-risk`, as `atRisk` beside `stats` on `GET /students`, and as
+`metrics.atRiskStudents` on the admin (cohort phase) and trainer dashboards. Nothing is written.
+
+_Not done._ The assessment minimum is a constant, not a setting. A failed assessment with
+attempts left still counts as failed until it is passed. There is no minimum number of marked
+sessions, so one absence out of one session flags a student (the reason shows "0 of 1"). It is
+worked out over every enrolled student in scope on each read (three grouped queries), with no
+cache. Progress scores and missed deadlines outside assessments are not part of it.
+
+## 33. System health detail is names and counts, for the super admin
+
+`GET /system/health/detail` (super admin only) reports: database and Redis reachable with
+latency; each BullMQ queue's waiting, active, failed and delayed counts, the age of its oldest
+waiting job and its worker count; whether a worker is connected; migrations applied, failed and
+pending; the email transport, storage driver, AI provider and meeting provider by name; version,
+environment, uptime. The public `/health/live` and `/health/ready` probes are unchanged.
+
+It never returns a key, password, connection string, host or bucket, and a failed check is
+reported as unreachable without the error text, which can quote a connection string. `ai.configured`
+is a boolean for "a key is set". The e2e suite asserts on the response's keys and values.
+
+_Not done._ `pending` migrations is null in the production image, which ships no `prisma/`
+folder (a separate job migrates); it is known in development. The worker count comes from
+Redis's client list, which some hosted Redis services refuse (then `connected` is null) and
+which is per Redis server, not per database: two environments sharing one Redis see each
+other's workers. Failed jobs are counted, not listed or retried from here. No backups or
+security-policy screens exist.

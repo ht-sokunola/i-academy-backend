@@ -3,19 +3,18 @@ import { TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { pagination } from '../../common/dto/pagination.dto';
 import { DomainError } from '../../common/errors/domain.error';
-import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
+import { AttendanceStatus } from '../../generated/prisma/enums';
+import { MeetingAttendance } from '../meetings/meeting-attendance.service';
 import { StudentAccess, type StudentRelation } from './student-access.service';
 import type {
-  CreateAttendanceDto,
   CreateProgressDto,
   ListAttendanceQueryDto,
   ListProgressQueryDto,
-  UpdateAttendanceDto,
   UpdateProgressDto,
 } from './students.dto';
 
@@ -25,20 +24,16 @@ const withCourse = {
   },
 } as const;
 
-type AttendanceRow = Prisma.AttendanceRecordGetPayload<{ include: typeof withCourse }>;
 type ProgressRow = Prisma.ProgressSnapshotGetPayload<{ include: typeof withCourse }>;
+
+/** The two verdicts a meeting records, as the register's statuses. */
+const MEETING_VERDICT: Partial<Record<AttendanceStatus, boolean>> = {
+  [AttendanceStatus.PRESENT]: true,
+  [AttendanceStatus.ABSENT]: false,
+};
 
 const READERS: StudentRelation[] = ['admin', 'teacher', 'self'];
 const RECORDERS: StudentRelation[] = ['admin', 'teacher'];
-
-const presentAttendance = (row: AttendanceRow) => ({
-  id: row.id,
-  enrollment: row.enrollment,
-  sessionDate: row.sessionDate.toISOString(),
-  status: row.status,
-  notes: row.notes,
-  recordedAt: row.recordedAt.toISOString(),
-});
 
 const presentProgress = (row: ProgressRow) => ({
   id: row.id,
@@ -56,6 +51,7 @@ export class StudentRecordsService extends PrismaRepository {
   constructor(
     txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
     private readonly access: StudentAccess,
+    private readonly meetings: MeetingAttendance,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {
     super(txHost);
@@ -63,69 +59,35 @@ export class StudentRecordsService extends PrismaRepository {
 
   // ── Attendance ─────────────────────────────────────────────────────────────
 
+  /**
+   * A student's register, as the meetings recorded it: every ended meeting they were invited
+   * to and have been marked for, newest first. A meeting marks someone present or absent and
+   * nothing else, so asking for `LATE` or `EXCUSED` finds nothing.
+   */
   async listAttendance(idOrUserId: string, query: ListAttendanceQueryDto, user: AuthenticatedUser) {
     const { student } = await this.access.open(idOrUserId, user, READERS);
-    const where: Prisma.AttendanceRecordWhereInput = {
-      enrollment: { studentId: student.id },
-      ...(query.enrollmentId ? { enrollmentId: query.enrollmentId } : {}),
-      ...(query.status ? { status: query.status } : {}),
-    };
-    const [rows, total] = await Promise.all([
-      this.db.attendanceRecord.findMany({
-        where,
-        include: withCourse,
-        orderBy: [{ sessionDate: 'desc' }, { id: 'desc' }],
-        skip: query.skip,
-        take: query.limit,
-      }),
-      this.db.attendanceRecord.count({ where }),
-    ]);
-    return { attendance: rows.map(presentAttendance), pagination: pagination(query, total) };
-  }
-
-  async createAttendance(idOrUserId: string, input: CreateAttendanceDto, user: AuthenticatedUser) {
-    const { student } = await this.access.open(idOrUserId, user, RECORDERS);
-    await this.assertEnrollment(student.id, input.enrollmentId);
-    const taken = await this.db.attendanceRecord.count({
-      where: { enrollmentId: input.enrollmentId, sessionDate: input.sessionDate },
-    });
-    if (taken) {
-      throw DomainError.conflict(
-        ErrorCode.CONFLICT,
-        'Attendance for that session is already recorded. Change it instead.',
-        'sessionDate',
-      );
+    if (query.status && !(query.status in MEETING_VERDICT)) {
+      return { attendance: [], pagination: pagination(query, 0) };
     }
-    const row = await this.db.attendanceRecord.create({
-      data: {
-        enrollmentId: input.enrollmentId,
-        sessionDate: input.sessionDate,
-        status: input.status,
-        notes: input.notes,
-        recordedAt: this.clock.now(),
-      },
-      include: withCourse,
+    const { sessions, total } = await this.meetings.sessions(student.userId, {
+      attended: query.status ? MEETING_VERDICT[query.status] : undefined,
+      skip: query.skip,
+      take: query.limit,
     });
-    return presentAttendance(row);
-  }
-
-  async updateAttendance(
-    idOrUserId: string,
-    attendanceId: string,
-    input: UpdateAttendanceDto,
-    user: AuthenticatedUser,
-  ) {
-    const { student } = await this.access.open(idOrUserId, user, RECORDERS);
-    const found = await this.db.attendanceRecord.count({
-      where: { id: attendanceId, enrollment: { studentId: student.id } },
-    });
-    if (!found) throw DomainError.notFound('Attendance record not found');
-    const row = await this.db.attendanceRecord.update({
-      where: { id: attendanceId },
-      data: { status: input.status, notes: input.notes },
-      include: withCourse,
-    });
-    return presentAttendance(row);
+    return {
+      attendance: sessions.map((session) => ({
+        id: session.meetingId,
+        meetingId: session.meetingId,
+        title: session.title,
+        sessionDate: session.startTime.toISOString(),
+        endTime: session.endTime.toISOString(),
+        timezone: session.timezone,
+        status: session.attended ? AttendanceStatus.PRESENT : AttendanceStatus.ABSENT,
+        joinTime: session.joinTime?.toISOString() ?? null,
+        leaveTime: session.leaveTime?.toISOString() ?? null,
+      })),
+      pagination: pagination(query, total),
+    };
   }
 
   // ── Progress ───────────────────────────────────────────────────────────────

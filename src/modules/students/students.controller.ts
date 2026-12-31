@@ -9,6 +9,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -17,6 +18,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
   ADMIN_ROLES,
@@ -27,20 +29,22 @@ import {
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
+import { auditRead } from '../audit/audit.middleware';
 import { StudentRecordsService } from './student-records.service';
 import {
-  CreateAttendanceDto,
   CreateProgressDto,
   CreateStudentDto,
+  ExportStudentsQueryDto,
   GenerateIdCardDto,
   IdCardDto,
   ImportResultDto,
   ImportStudentsDto,
+  ListAtRiskStudentsQueryDto,
   ListAttendanceQueryDto,
   ListProgressQueryDto,
   ListStudentsQueryDto,
   RecheckResultDto,
-  UpdateAttendanceDto,
+  StudentExportDto,
   UpdateProgressDto,
   UpdateStudentDto,
   UploadStudentDocumentDto,
@@ -68,7 +72,55 @@ export class StudentsController {
   })
   async list(@Query() query: ListStudentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const result = await this.students.list(query, user);
-    return paged(result.students, result.pagination, { stats: result.stats });
+    return paged(result.students, result.pagination, {
+      stats: result.stats,
+      averages: result.averages,
+      atRisk: result.atRisk,
+    });
+  }
+
+  // Declared before `:id`, so "at-risk" is never read as a student id.
+  @Roles(...STAFF_ROLES)
+  @Get('at-risk')
+  @ApiOperation({
+    summary:
+      'Enrolled students below the attendance minimum or failing or missing their assessments, each with the reasons and figures. Trainers and tutors see their tracks only. Nothing is stored.',
+  })
+  async atRisk(@Query() query: ListAtRiskStudentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    const result = await this.students.atRisk(query, user);
+    return paged(result.students, result.pagination, {
+      counts: result.counts,
+      thresholds: result.thresholds,
+    });
+  }
+
+  // Declared before `:id`, so "export" is never read as a student id.
+  @Roles(...STAFF_ROLES)
+  @Get('export')
+  @ApiOperation({
+    summary:
+      'Every student matching the list’s filters, as flat rows. Trainers and tutors get their tracks only. Each export is recorded in the audit log.',
+  })
+  @ApiOkResponse({ type: StudentExportDto })
+  async export(
+    @Query() query: ExportStudentsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StudentExportDto> {
+    const result = await this.students.export(query, user);
+    // Names, emails and phone numbers leave in bulk here, so each export is on the audit log:
+    // who (the middleware adds the person and their role), what they filtered by and how many
+    // rows went out. Never the rows.
+    auditRead(res, {
+      rows: result.students.length,
+      total: result.total,
+      truncated: result.truncated,
+      cohortId: query.cohortId,
+      trackId: query.trackId,
+      status: query.status,
+      search: query.search,
+    });
+    return result;
   }
 
   @Post()
@@ -155,7 +207,10 @@ export class StudentsController {
 
   @Authenticated()
   @Get(':id/attendance')
-  @ApiOperation({ summary: 'A student’s attendance' })
+  @ApiOperation({
+    summary:
+      'A student’s attendance: the ended meetings they were invited to and have been marked for',
+  })
   async attendance(
     @Param('id', ParseId) id: string,
     @Query() query: ListAttendanceQueryDto,
@@ -163,29 +218,6 @@ export class StudentsController {
   ) {
     const result = await this.records.listAttendance(id, query, user);
     return paged(result.attendance, result.pagination);
-  }
-
-  @Roles(...STAFF_ROLES)
-  @Post(':id/attendance')
-  @ApiOperation({ summary: 'Record attendance for a session' })
-  createAttendance(
-    @Param('id', ParseId) id: string,
-    @Body() dto: CreateAttendanceDto,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    return this.records.createAttendance(id, dto, user);
-  }
-
-  @Roles(...STAFF_ROLES)
-  @Patch(':id/attendance/:attendanceId')
-  @ApiOperation({ summary: 'Correct an attendance record' })
-  updateAttendance(
-    @Param('id', ParseId) id: string,
-    @Param('attendanceId', ParseId) attendanceId: string,
-    @Body() dto: UpdateAttendanceDto,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    return this.records.updateAttendance(id, attendanceId, dto, user);
   }
 
   @Authenticated()

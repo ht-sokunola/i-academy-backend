@@ -353,4 +353,10 @@ export class ApplicationDto {
   @ApiPropertyOptional({ type: Object, nullable: true }) applicationForm?: object | null;
   @ApiPropertyOptional({ type: [Object] }) notes?: object[];
   @ApiPropertyOptional({ type: [Object] }) documents?: object[];
+  @ApiPropertyOptional({
+    type: Object,
+    description:
+      'The applicant’s latest entry test attempt: `state` is not_started, in_progress, submitted or expired, with `startedAt` and `submittedAt`. On one application, for its owner and admins.',
+  })
+  entryTest?: object;
 }
