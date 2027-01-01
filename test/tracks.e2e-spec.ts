@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import request from 'supertest';
 import { CohortStatus, Role, TrackStatus } from '../src/generated/prisma/enums';
 import {
@@ -40,6 +42,34 @@ describe('Tracks', () => {
     const user = await insertUser(ctx, Role.TUTOR, { firstName: 'Tunde' });
     return ctx.prisma.tutor.create({ data: { userId: user.id } });
   }
+
+  it('seeds the standard tracks once, with four of them active', async () => {
+    const seed = readFileSync(
+      join(__dirname, '../prisma/migrations/20270101140000_seed_tracks/migration.sql'),
+      'utf8',
+    );
+    // A track that already has one of the names is left as it is.
+    await create(track({ name: 'network+' })).expect(201);
+    await ctx.prisma.$executeRawUnsafe(seed);
+    expect(await ctx.prisma.$executeRawUnsafe(seed)).toBe(0);
+    expect(await ctx.prisma.track.count()).toBe(12);
+
+    await ctx.prisma.track.deleteMany();
+    await ctx.prisma.$executeRawUnsafe(seed);
+    // Visitors see the active ones only, in this order.
+    const shown = await api().get('/api/v1/tracks').expect(200);
+    expect(shown.body.data.map((t: { name: string }) => t.name)).toEqual([
+      'A+ (IT Ops)',
+      'Network+',
+      'Security+',
+      'Cloud+',
+    ]);
+    for (const row of await ctx.prisma.track.findMany()) {
+      const syllabus = row.syllabus as { title: string; description: string }[];
+      expect(syllabus.length).toBeGreaterThan(3);
+      expect(syllabus.every((item) => item.title && item.description)).toBe(true);
+    }
+  });
 
   it('creates a draft track with plain text, and keeps names unique', async () => {
     const res = await create().expect(201);
@@ -170,6 +200,22 @@ describe('Tracks', () => {
     const missing = await add([{ tutorId: '7b0e4a52-5f0f-4a39-9c59-0d0f0b4f1a11' }]);
     expect(missing.status).toBe(400);
     expect((await add([])).status).toBe(400);
+  });
+
+  it('sets the whole list of tutors, so one left out is taken off', async () => {
+    const id = (await create()).body.data.id as string;
+    const tutor = await insertTutor();
+    const url = `/api/v1/tracks/${id}/tutors`;
+    const put = (tutors: unknown[]) => api().put(url).set(auth(admin.token)).send({ tutors });
+    const set = await put([{ tutorId: tutor.id, role: 'Lead' }]).expect(200);
+    expect(set.body.data.tutors).toMatchObject([{ id: tutor.id, role: 'Lead' }]);
+    const kept = await put([{ tutorId: tutor.id }]).expect(200);
+    expect(kept.body.data.tutors).toMatchObject([{ id: tutor.id, role: null }]);
+    await put([{ tutorId: tutor.id }, { tutorId: tutor.id }]).expect(400);
+    await put([{ tutorId: '7b0e4a52-5f0f-4a39-9c59-0d0f0b4f1a11' }]).expect(400);
+    const trainer = await createUser(ctx, Role.TRAINER);
+    await api().put(url).set(auth(trainer.token)).send({ tutors: [] }).expect(403);
+    expect((await put([]).expect(200)).body.data.tutors).toEqual([]);
   });
 
   it('archives a track unless a live cohort or enrolled student depends on it', async () => {
