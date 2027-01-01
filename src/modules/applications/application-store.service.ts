@@ -46,6 +46,8 @@ export interface EntryTestProgress {
   state: 'not_started' | 'in_progress' | 'submitted' | 'expired';
   startedAt: string | null;
   submittedAt: string | null;
+  /** The distribution the attempt was made on: a test given since then is a new one. */
+  distributionId: string | null;
 }
 
 /** Keys of `metadata` that only this service writes. Callers cannot set or change them. */
@@ -238,9 +240,11 @@ export class ApplicationStore extends PrismaRepository {
     const latest = await this.db.assessmentSession.findFirst({
       where: { assignment: { applicationId } },
       orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
-      select: { status: true, startedAt: true, completedAt: true },
+      select: { status: true, startedAt: true, completedAt: true, distributionId: true },
     });
-    if (!latest) return { state: 'not_started', startedAt: null, submittedAt: null };
+    if (!latest) {
+      return { state: 'not_started', startedAt: null, submittedAt: null, distributionId: null };
+    }
     const submitted = latest.status === AssessmentSessionStatus.COMPLETED;
     return {
       state: submitted
@@ -250,6 +254,7 @@ export class ApplicationStore extends PrismaRepository {
           : 'in_progress',
       startedAt: latest.startedAt.toISOString(),
       submittedAt: submitted ? (latest.completedAt?.toISOString() ?? null) : null,
+      distributionId: latest.distributionId,
     };
   }
 
