@@ -247,11 +247,21 @@ export async function login(ctx: TestContext, email: string, password = PASSWORD
   return request(ctx.http).post('/api/v1/auth/login').send({ email, password });
 }
 
+/** Audit entries are written after the answer goes out; a late one would land in a cleared log. */
+async function auditEntryOf(ctx: TestContext, userId: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (await ctx.prisma.auditLog.count({ where: { userId } })) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('The sign-in was never written to the audit log');
+}
+
 /** Creates an active user with this role and signs them in. */
 export async function createUser(ctx: TestContext, role: Role, email?: string): Promise<TestUser> {
   const user = await insertUser(ctx, role, { email });
   const res = await login(ctx, user.email);
   if (res.status !== 200) throw new Error(`Login failed: ${JSON.stringify(res.body)}`);
+  await auditEntryOf(ctx, user.id);
   const data = (res.body as { data: { token: string; refreshToken: string } }).data;
   return { ...user, token: data.token, refreshToken: data.refreshToken };
 }

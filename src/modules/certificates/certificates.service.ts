@@ -8,6 +8,7 @@ import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { newId } from '../../common/utils/id.util';
+import { portalLinks, type PortalLinks } from '../../common/utils/portal-links';
 import type { AppConfig } from '../../config';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
@@ -78,7 +79,7 @@ const taughtBy = (userId: string): Prisma.CertificateWhereInput => ({
 
 @Injectable()
 export class CertificatesService extends PrismaRepository {
-  private readonly webBaseUrl: string;
+  private readonly links: PortalLinks;
 
   constructor(
     txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
@@ -87,12 +88,12 @@ export class CertificatesService extends PrismaRepository {
     config: ConfigService,
   ) {
     super(txHost);
-    this.webBaseUrl = config.getOrThrow<AppConfig>('app').webBaseUrl;
+    this.links = portalLinks(config.getOrThrow<AppConfig>('app').webBaseUrl);
   }
 
   /** The portal's public page for a code. Printed on the certificate and sent in the email. */
   verifyUrl(code: string): string {
-    return `${this.webBaseUrl}/verify/${code}`;
+    return this.links.verifyCertificate(code);
   }
 
   // ── Reading ────────────────────────────────────────────────────────────────
@@ -402,7 +403,7 @@ export class CertificatesService extends PrismaRepository {
           IssuedOn: printedDate(row.issuedAt),
           VerifyCode: formatCertificateCode(row.code),
           VerifyUrl: this.verifyUrl(row.code),
-          PortalUrl: `${this.webBaseUrl}/login`,
+          PortalUrl: this.links.signIn(),
         },
       });
       return { row, emailId };

@@ -15,6 +15,7 @@ import {
   AssessmentStatus,
   AssessmentTargetType,
   AttendanceStatus,
+  CertificateStatus,
   CohortStatus,
   EnrollmentStatus,
   ProgressStatus,
@@ -26,6 +27,11 @@ import {
   UserStatus,
 } from '../../src/generated/prisma/enums';
 import { mark, type MarkableQuestion } from '../../src/modules/assessments/scoring';
+import {
+  certificateSerial,
+  newCertificateCode,
+} from '../../src/modules/certificates/certificate-codes';
+import { DEFAULT_CERTIFICATE_TITLE } from '../../src/modules/certificates/certificates.dto';
 import {
   ALL_DEMO_EMAILS,
   APPLICANTS,
@@ -54,6 +60,7 @@ import {
   TRACK_TEST_QUESTIONS,
   type TrackKey,
   TRACKS,
+  UNCERTIFIED_GRADUATE,
 } from './data';
 
 const DAY = 86_400_000;
@@ -290,6 +297,8 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
       acceptingApplications: false,
       applicationStartAt: cohortDates[cohort.key].opens,
       applicationEndAt: cohortDates[cohort.key].closes,
+      entryTestStartAt: cohortDates[cohort.key].opens,
+      entryTestEndAt: cohortDates[cohort.key].start,
       applicationFormId: formId,
     })),
     skipDuplicates: true,
@@ -799,6 +808,7 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
   const entryDistribution = demoId('distribution:entry');
   const se = TRACKS[0];
 
+  const isKnowledge = (item: DemoQuestion) => item.topic === 'Computing basics';
   const assessments = await tx.assessment.createMany({
     data: [
       {
@@ -827,6 +837,8 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
         focusAreas: ['Numerical reasoning', 'Logical reasoning', 'Computing basics'],
         variant: 'application',
         numQuestions: ENTRY_TEST_QUESTIONS.length,
+        knowledgeQuestions: ENTRY_TEST_QUESTIONS.filter(isKnowledge).length,
+        aptitudeQuestions: ENTRY_TEST_QUESTIONS.filter((item) => !isKnowledge(item)).length,
         estimatedDuration: ENTRY_TEST_MINUTES,
         status: AssessmentStatus.READY,
         cohortId: cohortId('current'),
@@ -853,6 +865,7 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
       explanation: item.explanation,
       difficulty: 'beginner',
       topic: item.topic,
+      section: name === 'entry' ? (isKnowledge(item) ? 'track_knowledge' : 'aptitude') : null,
     }));
   const questionRows = [
     ...questionsOf(trackTest, 'track', TRACK_TEST_QUESTIONS),
@@ -1242,4 +1255,79 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
     skipDuplicates: true,
   });
   tally.add('notification_recipients', recipientRows.length, recipients.count);
+
+  // ── Certificates ───────────────────────────────────────────────────────────
+
+  // Issued by the same rules as the certificates service: only to someone who is a graduate
+  // now, placed in a cohort and track, with a name to print and no live certificate for that
+  // placing; a random code, and a serial from the one sequence real certificates draw on. No
+  // email is queued. One graduate is left without, so the "issue" screen has someone to offer.
+  const graduates = STUDENTS.filter((student) => student.status === StudentStatus.GRADUATED);
+  const toCertify = graduates.filter((student) => student.email !== UNCERTIFIED_GRADUATE);
+  const certificateId = (email: string) => demoId(`certificate:${email}`);
+  const holders = await tx.student.findMany({
+    where: { id: { in: toCertify.map((student) => sid(student.email)) } },
+    select: {
+      id: true,
+      status: true,
+      cohortId: true,
+      trackId: true,
+      cohort: { select: { name: true } },
+      track: { select: { name: true } },
+      user: { select: { profile: { select: { firstName: true, lastName: true } } } },
+      certificates: {
+        where: { status: CertificateStatus.ISSUED },
+        select: { cohortId: true, trackId: true },
+      },
+    },
+  });
+  const issuedBefore = await tx.certificate.findMany({
+    where: { id: { in: toCertify.map((student) => certificateId(student.email)) } },
+    select: { id: true },
+  });
+  const holderOf = new Map(holders.map((holder) => [holder.id, holder]));
+  const seededBefore = new Set(issuedBefore.map((row) => row.id));
+  const issuedAt = plus(cohortDates.past.end, 7 * 24 * 60);
+  let certificatesIssued = 0;
+  for (const student of toCertify) {
+    const id = certificateId(student.email);
+    // Seeded on an earlier run (and perhaps revoked since): left exactly as it is.
+    if (seededBefore.has(id)) continue;
+    const holder = holderOf.get(sid(student.email));
+    const name = [holder?.user.profile?.firstName, holder?.user.profile?.lastName]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' ');
+    if (
+      !holder?.cohortId ||
+      !holder.trackId ||
+      holder.status !== StudentStatus.GRADUATED ||
+      !name ||
+      holder.certificates.some(
+        (live) => live.cohortId === holder.cohortId && live.trackId === holder.trackId,
+      )
+    ) {
+      continue;
+    }
+    const [{ number }] = await tx.$queryRaw<{ number: bigint }[]>`
+      SELECT nextval('certificate_serial_seq') AS number`;
+    await tx.certificate.create({
+      data: {
+        id,
+        code: newCertificateCode(),
+        serial: certificateSerial(issuedAt, number),
+        studentId: holder.id,
+        cohortId: holder.cohortId,
+        trackId: holder.trackId,
+        recipientName: name.slice(0, 200),
+        trackName: holder.track?.name ?? '',
+        cohortName: holder.cohort?.name ?? '',
+        title: DEFAULT_CERTIFICATE_TITLE,
+        issuedAt,
+        issuedById: admin.id,
+      },
+    });
+    certificatesIssued += 1;
+  }
+  tally.add('certificates', toCertify.length, certificatesIssued);
 }

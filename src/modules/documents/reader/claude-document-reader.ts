@@ -1,8 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaJSONSchemaOutputFormat } from '@anthropic-ai/sdk/helpers/beta/json-schema';
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { AssessmentConfig } from '../../../config';
+import { Logger } from '@nestjs/common';
+import type { AiSettings } from '../../ai-provider/ai-provider.types';
+import { anthropicBusy } from '../../ai-provider/anthropic-errors';
 import {
   DocumentReader,
   DocumentReadError,
@@ -14,9 +14,6 @@ import {
   userPrompt,
 } from './document-reader';
 
-/** Five minutes: one document is a short request. The SDK retries twice on its own. */
-const REQUEST_TIMEOUT_MS = 5 * 60_000;
-
 /**
  * Reads a document with Claude: a PDF goes as a `document` block and an image as an `image`
  * block, both base64, before the question, and the answer is JSON held to our schema.
@@ -24,17 +21,19 @@ const REQUEST_TIMEOUT_MS = 5 * 60_000;
  * https://platform.claude.com/docs/en/build-with-claude/vision
  * https://platform.claude.com/docs/en/build-with-claude/structured-outputs
  */
-@Injectable()
 export class ClaudeDocumentReader extends DocumentReader {
   readonly name = 'anthropic';
   private readonly logger = new Logger(ClaudeDocumentReader.name);
   private readonly client: Anthropic;
   private readonly model: string;
 
-  constructor(config: ConfigService) {
+  constructor(
+    { apiKey, model }: Pick<AiSettings, 'apiKey' | 'model'>,
+    private readonly timeoutMs: number,
+  ) {
     super();
-    const { apiKey, model } = config.getOrThrow<AssessmentConfig>('assessment').ai;
-    this.client = new Anthropic({ apiKey });
+    // `AiCaller` does the retrying, so the SDK's own would only multiply it.
+    this.client = new Anthropic({ apiKey, maxRetries: 0 });
     this.model = model;
   }
 
@@ -63,7 +62,7 @@ export class ClaudeDocumentReader extends DocumentReader {
             { role: 'user', content: [file, { type: 'text', text: userPrompt(document) }] },
           ],
         },
-        { timeout: REQUEST_TIMEOUT_MS },
+        { timeout: this.timeoutMs },
       );
     } catch (err) {
       throw toReadError(err);
@@ -93,8 +92,10 @@ export class ClaudeDocumentReader extends DocumentReader {
   }
 }
 
-function toReadError(err: unknown): DocumentReadError {
+function toReadError(err: unknown): Error {
   if (err instanceof DocumentReadError) return err;
+  const busy = anthropicBusy(err);
+  if (busy) return busy;
   if (
     err instanceof Anthropic.AuthenticationError ||
     err instanceof Anthropic.PermissionDeniedError ||
@@ -106,12 +107,6 @@ function toReadError(err: unknown): DocumentReadError {
       `The document reader rejected the request (${err.status}).`,
       false,
     );
-  }
-  if (err instanceof Anthropic.RateLimitError) {
-    return new DocumentReadError('The document reader is rate limited.', true);
-  }
-  if (err instanceof Anthropic.APIConnectionError) {
-    return new DocumentReadError('The document reader could not be reached.', true);
   }
   if (err instanceof Anthropic.APIError) {
     return new DocumentReadError(`The document reader failed (${String(err.status)}).`, true);

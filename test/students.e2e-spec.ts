@@ -17,6 +17,7 @@ import {
   TestContext,
   TestUser,
 } from './helpers/test-app';
+import { emailFaults } from './helpers/email-slots';
 
 const NOW = '2027-01-20T12:00:00+01:00';
 const MISSING = '0190a000-0000-7000-8000-000000000000';
@@ -390,6 +391,35 @@ describe('Students', () => {
         status: 'ENROLLED',
         emergencyContacts: [{ name: 'Chidi', email: null }],
       });
+      // Added as enrolled, so welcomed: with their number, and only the placement they have.
+      const welcome = await ctx.prisma.emailOutbox.findFirstOrThrow({
+        where: { templateKey: 'onboarding-complete', toEmail: user.email },
+      });
+      const payload = ctx.outbox.openPayload(welcome.payloadEnc!);
+      expect(payload.html?.EnrolmentDetails.split('\n')).toEqual([
+        '<li>Student number: HTA/2027/000050</li>',
+        '<li>Track: Cybersecurity</li>',
+        '<li>Cohort: Cohort 7</li>',
+        '<li>Start date: 1 March 2027</li>',
+        '<li>End date: 1 September 2027</li>',
+        '<li>Duration: 6 months</li>',
+      ]);
+      // This account already has a password, so it is told to sign in.
+      expect(new URL(payload.data.ActionUrl).pathname).toBe('/');
+      expect(emailFaults('onboarding-complete', payload)).toEqual([]);
+
+      // Someone who is applying is admitted through their application, not added around it.
+      const applying = await insertUser(ctx, Role.STUDENT, { withoutStudentRecord: true });
+      await ctx.prisma.application.create({
+        data: { applicantEmail: applying.email, firstName: 'Ada', lastName: 'Obi', cohortId },
+      });
+      const around = await api()
+        .post('/api/v1/students')
+        .set(as(admin))
+        .send({ ...body, userId: applying.id, studentNumber: 'HTA/2027/000051' })
+        .expect(409);
+      expect(around.body.code).toBe('DOCUMENTS_NOT_APPROVED');
+
       const again = await api().post('/api/v1/students').set(as(admin)).send(body).expect(409);
       expect(again.body.field).toBe('userId');
       const next = await insertUser(ctx, Role.STUDENT, { withoutStudentRecord: true });
@@ -417,9 +447,36 @@ describe('Students', () => {
         graduationDate: '2027-09-01T00:00:00.000Z',
         extras: { shirt: 'M' },
       });
-      // Enrolling is what lets a waiting applicant in.
+      // Enrolling is what lets a waiting applicant in, and what welcomes them: once.
       const account = await ctx.prisma.user.findUniqueOrThrow({ where: { id: bola.id } });
       expect(account.status).toBe(UserStatus.ACTIVE);
+      const welcomes = () =>
+        ctx.prisma.emailOutbox.count({
+          where: { templateKey: 'onboarding-complete', toEmail: bola.email },
+        });
+      expect(await welcomes()).toBe(1);
+      await api().patch(url(bolaId)).set(as(admin)).send({ status: 'ENROLLED' }).expect(200);
+      await api()
+        .patch(url(bolaId))
+        .set(as(admin))
+        .send({ extras: { shirt: 'L' } })
+        .expect(200);
+      expect(await welcomes()).toBe(1);
+      // A student on no cohort or track is told their number and nothing invented.
+      const loose = await insertUser(ctx, Role.STUDENT, { email: 'loose@example.com' });
+      const looseId = (await ctx.prisma.student.findUniqueOrThrow({ where: { userId: loose.id } }))
+        .id;
+      await ctx.prisma.student.update({
+        where: { id: looseId },
+        data: { status: StudentStatus.ONBOARDING_ACCEPTED, studentNumber: 'HTA/2027/000077' },
+      });
+      await api().patch(url(looseId)).set(as(admin)).send({ status: 'ENROLLED' }).expect(200);
+      const bare = await ctx.prisma.emailOutbox.findFirstOrThrow({
+        where: { templateKey: 'onboarding-complete', toEmail: 'loose@example.com' },
+      });
+      const barePayload = ctx.outbox.openPayload(bare.payloadEnc!);
+      expect(barePayload.html?.EnrolmentDetails).toBe('<li>Student number: HTA/2027/000077</li>');
+      expect(emailFaults('onboarding-complete', barePayload)).toEqual([]);
 
       const contacts = [
         {
@@ -571,6 +628,115 @@ describe('Students', () => {
       expect(pdf).toMatchObject({ ocrStatus: 'pending', ocrError: null });
       await api().get(url(adaId, '/documents/verification')).set(as(tutor)).expect(403);
       await api().get(url(ada.id, '/documents/verification')).set(as(ada)).expect(403);
+    });
+
+    it('returns the onboarding documents with the student record, review and automatic check apart', async () => {
+      const application = await ctx.prisma.application.create({
+        data: {
+          applicantEmail: 'someone-else@example.com',
+          firstName: 'Ada',
+          lastName: 'Obi',
+          // The link on the student record decides, not the email address.
+          student: { connect: { id: adaId } },
+          documents: {
+            create: [
+              {
+                fileKey: 'applications/x/onboarding/passport.pdf',
+                fileName: 'ada-obi_passport_2027.pdf',
+                fileType: 'application/pdf',
+                uploadedAt: new Date('2027-01-10T09:00:00Z'),
+                ocrStatus: 'pending',
+                ocrMetadata: { expectedType: 'passport' },
+                reviewStatus: 'approved',
+                reviewedAt: new Date('2027-01-12T09:00:00Z'),
+              },
+              {
+                fileKey: 'applications/x/onboarding/conduct.pdf',
+                fileName: 'ada-obi_code-of-conduct_2027.pdf',
+                fileType: 'application/pdf',
+                uploadedAt: new Date('2027-01-11T09:00:00Z'),
+                ocrStatus: 'completed',
+                signatureDetected: true,
+                classifiedType: 'code_of_conduct',
+                reviewStatus: 'rejected',
+                reviewedAt: new Date('2027-01-12T10:00:00Z'),
+                rejectionReason: 'Not signed on every page',
+              },
+              // Attached by an admin: not an onboarding document, so not on the student record.
+              { fileKey: 'applications/x/note.png', fileName: 'note.png', fileType: 'image/png' },
+            ],
+          },
+        },
+      });
+
+      for (const [caller, id] of [
+        [admin, adaId],
+        [ada, ada.id],
+      ] as const) {
+        const detail = await api().get(url(id)).set(as(caller)).expect(200);
+        expect(detail.body.data.documents).toEqual([]);
+        expect(detail.body.data.onboardingDocuments).toEqual([
+          {
+            id: expect.any(String),
+            fileName: 'ada-obi_code-of-conduct_2027.pdf',
+            fileType: 'application/pdf',
+            documentType: null,
+            uploadedAt: '2027-01-11T09:00:00.000Z',
+            url: expect.stringContaining('applications/x/onboarding/conduct.pdf'),
+            reviewStatus: 'rejected',
+            reviewedAt: '2027-01-12T10:00:00.000Z',
+            rejectionReason: 'Not signed on every page',
+            automaticCheckStatus: 'completed',
+          },
+          expect.objectContaining({
+            fileName: 'ada-obi_passport_2027.pdf',
+            documentType: 'passport',
+            reviewStatus: 'approved',
+            rejectionReason: null,
+            automaticCheckStatus: 'pending',
+          }),
+        ]);
+      }
+      // A teacher sees the student, not their documents; another student sees nothing at all.
+      const taught = await api().get(url(adaId)).set(as(tutor)).expect(200);
+      expect(taught.body.data).toMatchObject({ documents: [], onboardingDocuments: [] });
+      await api().get(url(adaId)).set(as(bola)).expect(404);
+      const none = await api().get(url(bolaId)).set(as(admin)).expect(200);
+      expect(none.body.data.onboardingDocuments).toEqual([]);
+
+      // The onboarding detail: an approved document is approved whatever the automatic check says.
+      const report = await api()
+        .get(url(adaId, '/documents/verification'))
+        .set(as(admin))
+        .expect(200);
+      expect(report.body.data).toMatchObject({
+        applicationId: application.id,
+        reviewSummary: { total: 2, pendingReview: 0, approved: 1, rejected: 1 },
+        automaticCheckSummary: { total: 3, completed: 1, pending: 1, failed: 0 },
+        summary: { total: 3, completed: 1, pending: 1 },
+      });
+      const [conduct, passport, note] = report.body.data.documents as Record<string, unknown>[];
+      expect(passport).toMatchObject({
+        documentType: 'passport',
+        review: {
+          status: 'approved',
+          reviewedAt: '2027-01-12T09:00:00.000Z',
+          rejectionReason: null,
+        },
+        automaticCheck: { status: 'pending', signatureDetected: null, typeMismatch: false },
+      });
+      expect(conduct).toMatchObject({
+        review: { status: 'rejected', rejectionReason: 'Not signed on every page' },
+        automaticCheck: {
+          status: 'completed',
+          detectedType: 'code_of_conduct',
+          signatureDetected: true,
+        },
+        // The older flat names still answer.
+        reviewStatus: 'rejected',
+        ocrStatus: 'completed',
+      });
+      expect(note).toMatchObject({ review: null, automaticCheck: null });
     });
 
     it('prints an ID card with the student’s details, safely', async () => {

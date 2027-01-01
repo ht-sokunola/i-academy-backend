@@ -14,7 +14,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText } from '../../common/transformers';
 
 export const FIELD_TYPES = [
@@ -35,7 +35,12 @@ export const OPTION_SOURCES = ['manual', 'api', 'csv'] as const;
 const toBoolean = ({ value }: { value: unknown }) =>
   value === 'true' ? true : value === 'false' ? false : value;
 
-export class ListApplicationFormsQueryDto extends PageQueryDto {
+export class ListApplicationFormsQueryDto extends SortedPageQuery([
+  'name',
+  'createdAt',
+  'status',
+  'applications',
+]) {
   @ApiPropertyOptional({ description: 'Only forms that are (or are not) in use' })
   @IsOptional()
   @Transform(toBoolean)

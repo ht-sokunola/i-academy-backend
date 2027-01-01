@@ -294,6 +294,26 @@ export class AttendanceSettingsDto {
   @Whole(100)
   course_min_attendance_percentage?: number;
 
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 100,
+    description:
+      'How many marked sessions a student needs before attendance can list them as below the minimum or at risk. Global rules only (default 3).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  at_risk_min_marked_sessions?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'The share of their concluded assessments a student must have passed; below it they are at risk. Global rules only (default 50).',
+  })
+  @Whole(100)
+  at_risk_min_assessment_pass_percentage?: number;
+
   @ApiPropertyOptional() @Whole(720) late_join_threshold_minutes?: number;
   @ApiPropertyOptional() @Whole(720) early_leave_threshold_minutes?: number;
   @ApiPropertyOptional() @Whole(720) grace_period_minutes?: number;

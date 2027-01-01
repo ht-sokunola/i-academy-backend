@@ -18,6 +18,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText } from '../../common/transformers';
 import { CohortStatus, StudentStatus } from '../../generated/prisma/enums';
 
@@ -25,7 +26,14 @@ const toBoolean = ({ value }: { value: unknown }) =>
   value === 'true' ? true : value === 'false' ? false : value;
 const emptyToUndefined = ({ value }: { value: unknown }) => (value === '' ? undefined : value);
 
-export class ListCohortsQueryDto extends PageQueryDto {
+export class ListCohortsQueryDto extends SortedPageQuery([
+  'name',
+  'startDate',
+  'endDate',
+  'status',
+  'students',
+  'tracks',
+]) {
   @ApiPropertyOptional({ enum: CohortStatus, enumName: 'CohortStatus' })
   @IsOptional()
   @IsEnum(CohortStatus)
@@ -110,6 +118,31 @@ export class CreateCohortDto {
   @Max(100_000)
   maxStudents!: number;
 
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    default: 10,
+    description:
+      'Track knowledge questions in the entry tests written when it becomes active or opens for applications',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one track knowledge question.' })
+  @Max(50, { message: 'Ask for 50 track knowledge questions or fewer.' })
+  entryKnowledgeQuestions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    default: 10,
+    description: 'Aptitude and logic questions in those entry tests',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one aptitude question.' })
+  @Max(50, { message: 'Ask for 50 aptitude questions or fewer.' })
+  entryAptitudeQuestions?: number;
+
   @ApiPropertyOptional({ enum: CohortStatus, enumName: 'CohortStatus', default: 'DRAFT' })
   @IsOptional()
   @IsEnum(CohortStatus)
@@ -132,10 +165,37 @@ export class CreateCohortDto {
   @IsDate()
   applicationEndAt?: Date;
 
+  @ApiPropertyOptional({
+    format: 'date-time',
+    description: 'When the entry tests open. Required to open applications',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestStartAt?: Date;
+
+  @ApiPropertyOptional({
+    format: 'date-time',
+    description: 'When the entry tests close: after applications do',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestEndAt?: Date;
+
   @ApiPropertyOptional({ default: false })
   @IsOptional()
   @IsBoolean()
   acceptingApplications?: boolean;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Only read when this request makes the cohort active while another one is. true completes that cohort and stops its applications; without it the request is refused with ACTIVE_COHORT_EXISTS. Before the end date of that cohort only a super admin may send true.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  completeActiveCohort?: boolean;
 }
 
 export class UpdateCohortDto {
@@ -185,6 +245,29 @@ export class UpdateCohortDto {
   @Max(100_000)
   maxStudents?: number;
 
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    description:
+      'Track knowledge questions in the entry tests written when it becomes active or opens for applications',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one track knowledge question.' })
+  @Max(50, { message: 'Ask for 50 track knowledge questions or fewer.' })
+  entryKnowledgeQuestions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    description: 'Aptitude and logic questions in those entry tests',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one aptitude question.' })
+  @Max(50, { message: 'Ask for 50 aptitude questions or fewer.' })
+  entryAptitudeQuestions?: number;
+
   @ApiPropertyOptional({ enum: CohortStatus, enumName: 'CohortStatus' })
   @IsOptional()
   @IsEnum(CohortStatus)
@@ -207,10 +290,39 @@ export class UpdateCohortDto {
   @IsDate()
   applicationEndAt?: Date | null;
 
+  @ApiPropertyOptional({
+    format: 'date-time',
+    nullable: true,
+    description: 'When the entry tests open. Required to open applications',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestStartAt?: Date | null;
+
+  @ApiPropertyOptional({
+    format: 'date-time',
+    nullable: true,
+    description: 'When the entry tests close: after applications do',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestEndAt?: Date | null;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()
   acceptingApplications?: boolean;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Only read when this request makes the cohort active while another one is. true completes that cohort and stops its applications; without it the request is refused with ACTIVE_COHORT_EXISTS. Before the end date of that cohort only a super admin may send true.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  completeActiveCohort?: boolean;
 }
 
 class TutorUserDto {
@@ -263,12 +375,19 @@ export class CohortDto {
   @ApiProperty({ format: 'date-time' }) startDate!: string;
   @ApiProperty({ format: 'date-time' }) endDate!: string;
   @ApiPropertyOptional({ description: 'Staff of the cohort only' }) maxStudents?: number;
+  @ApiPropertyOptional({ description: 'Staff of the cohort only' })
+  entryKnowledgeQuestions?: number;
+  @ApiPropertyOptional({ description: 'Staff of the cohort only' }) entryAptitudeQuestions?: number;
   @ApiProperty({ enum: CohortStatus, enumName: 'CohortStatus' }) status!: CohortStatus;
   @ApiProperty() acceptingApplications!: boolean;
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   applicationStartAt!: string | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   applicationEndAt!: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  entryTestStartAt!: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  entryTestEndAt!: string | null;
   @ApiPropertyOptional({ description: 'Enrolled students. Staff of the cohort only' })
   students?: number;
   @ApiPropertyOptional({ description: 'Applications received. Staff of the cohort only' })
@@ -280,4 +399,24 @@ export class CohortDto {
 
 export class CloseExpiredDto {
   @ApiProperty() closedCount!: number;
+}
+
+export class TaughtItemDto {
+  @ApiProperty() title!: string;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) taughtAt!: string | null;
+}
+
+export class TrackProgressDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty({ type: [TaughtItemDto] }) items!: TaughtItemDto[];
+}
+
+export class MarkTaughtDto {
+  @ApiProperty({ description: 'The item’s title, exactly as in the syllabus' })
+  @IsString()
+  @Length(1, 1000)
+  title!: string;
+
+  @ApiProperty() @IsBoolean() taught!: boolean;
 }

@@ -22,6 +22,7 @@ import {
   EmailMessageStatus,
   EmailRecipientType,
   Role,
+  StudentStatus,
   TutorStatus,
   UserStatus,
 } from '../../generated/prisma/enums';
@@ -337,7 +338,12 @@ export class EmailTemplatesService extends PrismaRepository {
       }));
     } else {
       const students = await this.db.student.findMany({
-        where: { user: active, ...(await this.studentScope(input)) },
+        where: {
+          user: active,
+          // Nobody is picked by name here, so someone who withdrew is never a recipient.
+          status: { not: StudentStatus.WITHDRAWN },
+          ...(await this.studentScope(input)),
+        },
         select: {
           user: { select: { id: true, email: true, profile: true } },
           cohort: { select: { name: true } },

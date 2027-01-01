@@ -1,12 +1,14 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import {
@@ -29,16 +31,22 @@ import {
   CreateCohortDto,
   ListCohortsQueryDto,
   ListCohortStudentsQueryDto,
+  MarkTaughtDto,
+  TrackProgressDto,
   UpdateCohortDto,
 } from './cohorts.dto';
 import { CohortsService } from './cohorts.service';
+import { SyllabusProgressService } from './syllabus-progress.service';
 
 @ApiTags('cohorts')
 @ApiBearerAuth()
 @Roles(...ADMIN_ROLES)
 @Controller('cohorts')
 export class CohortsController {
-  constructor(private readonly cohorts: CohortsService) {}
+  constructor(
+    private readonly cohorts: CohortsService,
+    private readonly progress: SyllabusProgressService,
+  ) {}
 
   @Roles(...STAFF_ROLES)
   @Get()
@@ -50,7 +58,10 @@ export class CohortsController {
   }
 
   @Post()
-  @ApiOperation({ summary: 'Create a cohort. Activating it completes the cohort that was active.' })
+  @ApiOperation({
+    summary:
+      'Create a cohort. Making it active while another is needs completeActiveCohort: true (409 ACTIVE_COHORT_EXISTS without it), from a super admin if the active one has not reached its end date (403).',
+  })
   @ApiCreatedResponse({ type: CohortDto })
   create(@Body() dto: CreateCohortDto, @CurrentUser() user: AuthenticatedUser): Promise<CohortDto> {
     return this.cohorts.create(dto, user);
@@ -78,6 +89,30 @@ export class CohortsController {
     return paged(result.students, result.pagination);
   }
 
+  @Roles(...STAFF_ROLES)
+  @Get(':id/syllabus')
+  @ApiOperation({ summary: 'What the cohort has been taught. Tutors see the tracks they teach.' })
+  @ApiOkResponse({ type: [TrackProgressDto] })
+  syllabus(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<TrackProgressDto[]> {
+    return this.progress.list(id, user);
+  }
+
+  @Roles(...STAFF_ROLES)
+  @Put(':id/syllabus/:trackId')
+  @ApiOperation({ summary: 'Mark a syllabus item as taught to a running cohort, or not taught' })
+  @ApiOkResponse({ type: [TrackProgressDto] })
+  markTaught(
+    @Param('id', ParseId) id: string,
+    @Param('trackId', ParseId) trackId: string,
+    @Body() dto: MarkTaughtDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<TrackProgressDto[]> {
+    return this.progress.mark(id, trackId, dto, user);
+  }
+
   @Public()
   @Get(':id')
   @ApiOperation({
@@ -92,9 +127,26 @@ export class CohortsController {
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Change a cohort' })
+  @ApiOperation({
+    summary:
+      'Change a cohort. Making it active while another is needs completeActiveCohort: true (409 ACTIVE_COHORT_EXISTS without it). Before its end date, only a super admin can end an active cohort (403).',
+  })
   @ApiOkResponse({ type: CohortDto })
-  update(@Param('id', ParseId) id: string, @Body() dto: UpdateCohortDto): Promise<CohortDto> {
-    return this.cohorts.update(id, dto);
+  update(
+    @Param('id', ParseId) id: string,
+    @Body() dto: UpdateCohortDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<CohortDto> {
+    return this.cohorts.update(id, dto, user);
+  }
+
+  @Delete(':id')
+  @ApiOperation({
+    summary:
+      'Delete a cohort for good. Refused (409) while it is active, taking applications or in use.',
+  })
+  async remove(@Param('id', ParseId) id: string): Promise<null> {
+    await this.cohorts.remove(id);
+    return null;
   }
 }

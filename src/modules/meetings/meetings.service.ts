@@ -5,6 +5,7 @@ import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-pr
 import { ADMIN_ROLES, STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { stillActive } from '../../common/errors/in-use';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { SecretBox } from '../../common/utils/crypto.util';
 import { newId } from '../../common/utils/id.util';
@@ -28,7 +29,10 @@ import type {
 } from './meetings.dto';
 import {
   attendanceRate,
+  belowCourseMinimum,
   countedPlace,
+  DEFAULT_AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE,
+  DEFAULT_AT_RISK_MIN_MARKED_SESSIONS,
   DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE,
   GLOBAL_ATTENDANCE_SCOPE,
 } from './meeting-attendance.service';
@@ -68,6 +72,16 @@ export const DEFAULT_ATTENDANCE_SETTINGS = {
    * are listed as below the minimum. Academy-wide: a meeting cannot override it.
    */
   course_min_attendance_percentage: DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE,
+  /**
+   * How many marked sessions a student needs before attendance can list them as below the
+   * minimum or at risk. Academy-wide.
+   */
+  at_risk_min_marked_sessions: DEFAULT_AT_RISK_MIN_MARKED_SESSIONS,
+  /**
+   * The share of their concluded assessments a student must have passed; below it they are at
+   * risk. Academy-wide, and kept here because it is the other half of the at-risk definition.
+   */
+  at_risk_min_assessment_pass_percentage: DEFAULT_AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE,
   late_join_threshold_minutes: 10,
   early_leave_threshold_minutes: 10,
   grace_period_minutes: 5,
@@ -213,7 +227,7 @@ export class MeetingsService extends PrismaRepository {
     if (!name || !credentials) {
       throw DomainError.unprocessable(
         ErrorCode.MEETING_PROVIDER_NOT_SET,
-        'No meeting provider is set up yet. An admin can choose Zoom, Google Meet or Microsoft Teams in meeting settings.',
+        'No meeting provider is set up yet. The super admin can choose Zoom, Google Meet or Microsoft Teams in meeting settings.',
       );
     }
     return { name, client: this.providers.build(name, credentials) };
@@ -446,14 +460,23 @@ export class MeetingsService extends PrismaRepository {
       : [];
 
     const people = new Map<string, Omit<ParticipantRow, 'meetingId'>>();
-    const add = (email: string, userId: string | null, name: string | null, role: string) => {
+    const add = (
+      email: string,
+      userId: string | null,
+      name: string | null,
+      role: string,
+      named = false,
+    ) => {
       const key = email.toLowerCase();
-      if (!people.has(key)) {
+      const invited = people.get(key);
+      if (invited) invited.named ||= named;
+      else {
         people.set(key, {
           email: key,
           userId,
           name,
           role,
+          named,
           attended: null,
           joinTime: null,
           leaveTime: null,
@@ -465,7 +488,7 @@ export class MeetingsService extends PrismaRepository {
       add(student.user.email, student.userId, fullName(student.user.profile) || null, 'attendee');
     }
     for (const attendee of readAttendees(dto.attendees))
-      add(attendee.email, null, attendee.name, 'attendee');
+      add(attendee.email, null, attendee.name, 'attendee', true);
 
     // The call is created first: a meeting row without a working link is worse than none.
     const { name: provider, client } = await this.activeProvider();
@@ -603,6 +626,20 @@ export class MeetingsService extends PrismaRepository {
     return this.present(updated, user);
   }
 
+  /** Deletes a cancelled meeting. One that took place is part of people's attendance. */
+  @Transactional()
+  async remove(id: string, user: AuthenticatedUser): Promise<void> {
+    const meeting = await this.findOwned(id, user);
+    if (meeting.status !== 'cancelled') {
+      throw stillActive('Only a cancelled session can be deleted.');
+    }
+    if (meeting.participants.some((person) => person.attended !== null)) {
+      throw stillActive('This session has attendance recorded, so it is kept.');
+    }
+    await this.db.meetingAttendanceSetting.deleteMany({ where: { scopeKey: id } });
+    await this.db.meeting.delete({ where: { id } });
+  }
+
   // ── Participants ───────────────────────────────────────────────────────────
 
   async participants(id: string, user: AuthenticatedUser) {
@@ -628,6 +665,7 @@ export class MeetingsService extends PrismaRepository {
         userId: account?.id ?? null,
         name: dto.name || known || null,
         role: 'attendee',
+        named: true,
       },
     });
     return this.get(id, user);
@@ -786,13 +824,19 @@ export class MeetingsService extends PrismaRepository {
     // The course-level minimum: someone is below it when they attended a smaller share of the
     // sessions they have a verdict for. Not `min_attendance_percentage`, which is how much of
     // one session someone must stay for.
+    // The check itself is the at-risk list's (`belowCourseMinimum`): enough marked sessions to
+    // judge by, then the rounded rate against the minimum. Enrolled students only, as there.
     const threshold = settings.course_min_attendance_percentage;
-    const below = [...perPerson].filter(
-      ([, tally]) => (rateOf(tally.attended, tally.marked) ?? 100) < threshold,
+    const minMarked = settings.at_risk_min_marked_sessions;
+    const below = [...perPerson].filter(([, tally]) =>
+      belowCourseMinimum(tally, { courseMinimum: threshold, minMarkedSessions: minMarked }),
     );
     const students = below.length
       ? await this.db.student.findMany({
-          where: { userId: { in: below.map(([userId]) => userId) } },
+          where: {
+            userId: { in: below.map(([userId]) => userId) },
+            status: StudentStatus.ENROLLED,
+          },
           select: {
             id: true,
             userId: true,
@@ -906,7 +950,12 @@ export class MeetingsService extends PrismaRepository {
         sessions_today: today.length,
         sessions_needing_entry: needingEntry,
       },
-      at_risk: { threshold, count: atRisk.length, students: listed },
+      at_risk: {
+        threshold,
+        min_marked_sessions: minMarked,
+        count: atRisk.length,
+        students: listed,
+      },
       cohorts,
     });
   }
@@ -1041,8 +1090,10 @@ export class MeetingsService extends PrismaRepository {
     return {
       ...global,
       ...(meetingId && pick(meetingId)),
-      // About the whole course, so always the academy's value, whatever a meeting has saved.
+      // About the whole course, so always the academy's values, whatever a meeting has saved.
       course_min_attendance_percentage: global.course_min_attendance_percentage,
+      at_risk_min_marked_sessions: global.at_risk_min_marked_sessions,
+      at_risk_min_assessment_pass_percentage: global.at_risk_min_assessment_pass_percentage,
     };
   }
 
@@ -1099,11 +1150,15 @@ export class MeetingsService extends PrismaRepository {
 
   async saveMeetingSettings(id: string, dto: AttendanceSettingsDto, user: AuthenticatedUser) {
     await this.findOwned(id, user);
-    if (dto.course_min_attendance_percentage !== undefined) {
-      throw DomainError.validation(
-        'course_min_attendance_percentage',
-        'The course minimum is set for the whole academy, not for one meeting.',
-      );
+    for (const rule of ACADEMY_WIDE_RULES) {
+      if (dto[rule] !== undefined) {
+        throw DomainError.validation(
+          rule,
+          rule === 'course_min_attendance_percentage'
+            ? 'The course minimum is set for the whole academy, not for one meeting.'
+            : 'The at-risk rules are set for the whole academy, not for one meeting.',
+        );
+      }
     }
     return this.saveSettings(id, dto, user);
   }
@@ -1115,6 +1170,12 @@ export class MeetingsService extends PrismaRepository {
 }
 
 const DAY = 86_400_000;
+/** Rules about the whole course. Only the global settings hold them; a meeting cannot. */
+const ACADEMY_WIDE_RULES = [
+  'course_min_attendance_percentage',
+  'at_risk_min_marked_sessions',
+  'at_risk_min_assessment_pass_percentage',
+] as const;
 /** The most students the overview lists as below the minimum; the count is always the full one. */
 const AT_RISK_LIMIT = 100;
 /** An invited person nobody has marked yet. */

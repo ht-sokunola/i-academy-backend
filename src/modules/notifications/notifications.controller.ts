@@ -10,17 +10,20 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Authenticated, Roles, STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
-import { ListQueryDto } from '../assessments/assessments.dto';
 import {
   CreateNotificationDto,
   InboxQueryDto,
+  NotificationListQueryDto,
   PreferencesDto,
   PreferencesQueryDto,
+  RecipientCountDto,
+  SavedPreferencesDto,
+  withPageSize,
 } from './notifications.dto';
 import { NotificationsService } from './notifications.service';
 
@@ -38,7 +41,7 @@ export class NotificationsController {
     summary: 'Notifications sent to the caller, newest first, with the unread count',
   })
   received(@Query() query: InboxQueryDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.notifications.received(query, user);
+    return this.notifications.received(withPageSize(query), user);
   }
 
   @Authenticated()
@@ -66,14 +69,22 @@ export class NotificationsController {
 
   @Authenticated()
   @Get('preferences')
-  @ApiOperation({ summary: 'Notification preferences: the caller’s, or anyone’s for an admin' })
+  @ApiOperation({
+    summary:
+      'Which optional emails a person gets: the caller’s, or anyone’s for an admin. Defaults if never saved.',
+  })
+  @ApiOkResponse({ type: SavedPreferencesDto })
   preferences(@Query() query: PreferencesQueryDto, @CurrentUser() user: AuthenticatedUser) {
     return this.notifications.preferences(query.user_id, user);
   }
 
   @Authenticated()
   @Put('preferences')
-  @ApiOperation({ summary: 'Replace notification preferences' })
+  @ApiOperation({
+    summary:
+      'Replace the email switches. The four former names are still accepted on input (deprecated); the answer uses the current names only.',
+  })
+  @ApiOkResponse({ type: SavedPreferencesDto })
   setPreferences(
     @Query() query: PreferencesQueryDto,
     @Body() dto: PreferencesDto,
@@ -89,8 +100,8 @@ export class NotificationsController {
   @ApiOperation({
     summary: 'Notifications written: all for admins, their own for trainers and tutors',
   })
-  list(@Query() query: ListQueryDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.notifications.list(query, user);
+  list(@Query() query: NotificationListQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.notifications.list(withPageSize(query), user);
   }
 
   @Roles(...STAFF_ROLES)
@@ -105,6 +116,20 @@ export class NotificationsController {
   @ApiOperation({ summary: 'One notification with its delivery and read counts' })
   get(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.notifications.get(id, user);
+  }
+
+  @Roles(...STAFF_ROLES)
+  @Get(':id/recipients/count')
+  @ApiOperation({
+    summary:
+      'How many people a draft would reach if the caller sent it now (the same audience the send uses); for a sent one, how many it reached',
+  })
+  @ApiOkResponse({ type: RecipientCountDto })
+  recipientCount(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<RecipientCountDto> {
+    return this.notifications.recipientCount(id, user);
   }
 
   @Roles(...STAFF_ROLES)

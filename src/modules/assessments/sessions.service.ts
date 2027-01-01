@@ -1,3 +1,4 @@
+import { sessionScope } from './access';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
@@ -23,8 +24,10 @@ import {
 } from '../../generated/prisma/enums';
 import { listOf, type MyAssignmentsQueryDto, type StartSessionDto } from './assessments.dto';
 import { APPLICATION_VARIANT, DistributionsService } from './distributions.service';
+import { isAssessmentEligible, NOT_ASSESSMENT_ELIGIBLE } from './eligibility';
 import {
   type AnswerMap,
+  isGiven,
   integrityScore,
   isViolation,
   mark,
@@ -37,6 +40,8 @@ export const SUBMIT_GRACE_MS = 60_000;
 const MAX_EVENTS_PER_SESSION = 2000;
 const MAX_EVENT_DATA_CHARS = 4000;
 const MAX_ANSWER_CHARS = 2000;
+/** More options than any question has. */
+const MAX_CHOICES = 20;
 const SWEEP_BATCH = 200;
 
 const OPEN: AssessmentSessionStatus[] = [
@@ -44,14 +49,27 @@ const OPEN: AssessmentSessionStatus[] = [
   AssessmentSessionStatus.IN_PROGRESS,
 ];
 
+/** An assignment that can still be taken, reminded about or reported as closed unattempted. */
+const OPEN_ASSIGNMENT: AssessmentAssignmentStatus[] = [
+  AssessmentAssignmentStatus.ASSIGNED,
+  AssessmentAssignmentStatus.STARTED,
+  AssessmentAssignmentStatus.IN_PROGRESS,
+];
+
+/** How an attempt that ran out of time ended: its saved answers were marked, or it had none. */
+type Ended = 'marked' | 'expired' | 'unchanged';
+
 /** Who is taking the assessment: a signed-in user, or an applicant proved by id and email. */
 interface Taker {
   userId: string | null;
   applicationId: string | null;
   email: string;
   name: string;
+  /** The cohort and track whose assessments are theirs. Null for a student who is not enrolled. */
   cohortId: string | null;
   trackId: string | null;
+  /** True for someone with a student record who is not enrolled (onboarding, graduated, withdrawn). */
+  notEnrolled: boolean;
 }
 
 type SessionRow = Prisma.AssessmentSessionGetPayload<object>;
@@ -127,17 +145,20 @@ export class SessionsService extends PrismaRepository {
         where: { id: user.id },
         select: {
           profile: { select: { firstName: true, lastName: true } },
-          student: { select: { cohortId: true, trackId: true } },
+          student: { select: { cohortId: true, trackId: true, status: true } },
         },
       });
+      // Only an enrolled student belongs to their cohort's assessments (see eligibility.ts).
+      const enrolled = row?.student ? isAssessmentEligible(row.student.status) : false;
       return {
         userId: user.id,
         applicationId: null,
         email: user.email.toLowerCase(),
         name:
           [row?.profile?.firstName, row?.profile?.lastName].filter(Boolean).join(' ') || user.email,
-        cohortId: row?.student?.cohortId ?? null,
-        trackId: row?.student?.trackId ?? null,
+        cohortId: enrolled ? (row?.student?.cohortId ?? null) : null,
+        trackId: enrolled ? (row?.student?.trackId ?? null) : null,
+        notEnrolled: row?.student ? !enrolled : false,
       };
     }
 
@@ -166,6 +187,7 @@ export class SessionsService extends PrismaRepository {
       name: `${application.firstName} ${application.lastName}`.trim(),
       cohortId: application.cohortId,
       trackId: application.trackId,
+      notEnrolled: false,
     };
   }
 
@@ -203,6 +225,14 @@ export class SessionsService extends PrismaRepository {
         'This assessment has no questions yet. Please check back later.',
       );
     }
+    if (
+      taker.notEnrolled &&
+      distribution.targetType === AssessmentTargetType.GROUP &&
+      assessment.variant !== APPLICATION_VARIANT
+    ) {
+      // Their place may still be listed (an attempt they made before leaving is kept).
+      throw DomainError.forbidden('This assessment is for students enrolled in its cohort.');
+    }
 
     // Two tabs starting at once must end up in the same attempt, not use two.
     await this.db
@@ -233,7 +263,6 @@ export class SessionsService extends PrismaRepository {
     const timerEnds = new Date(now.getTime() + timeLimitMinutes * 60_000);
     // Unguessable: for an applicant with no account, holding this id is what proves the attempt is theirs.
     const id = randomUUID();
-    const keys = assessment.questions.map((question) => question.key);
     const session = await this.db.assessmentSession.create({
       data: {
         id,
@@ -241,7 +270,10 @@ export class SessionsService extends PrismaRepository {
         assessmentId: assessment.id,
         distributionId: distribution.id,
         userId: taker.userId,
-        questionOrder: distribution.shuffleQuestions ? seededShuffle(keys, id) : keys,
+        questionOrder: questionOrder(
+          assessment.questions,
+          distribution.shuffleQuestions ? id : null,
+        ),
         timeLimitMinutes,
         startedAt: now,
         // The window's end is a deadline too: starting late does not extend it.
@@ -360,8 +392,10 @@ export class SessionsService extends PrismaRepository {
     }
     if (OPEN.includes(session.status) && this.isOver(session, this.clock.now())) {
       // Outside the transaction below, so the expiry is kept when the request is refused.
-      await this.expire(sessionId);
-      throw sessionOver('Your time for this attempt ran out before it was submitted.');
+      // Answers saved in time are marked; the ones arriving now are too late to count.
+      if ((await this.expire(sessionId)) !== 'marked') {
+        throw sessionOver('Your time for this attempt ran out before it was submitted.');
+      }
     }
     return this.score(sessionId, answers ?? {});
   }
@@ -376,15 +410,37 @@ export class SessionsService extends PrismaRepository {
     });
 
     if (session.status === AssessmentSessionStatus.COMPLETED) {
-      const task = await this.db.assessmentTask.findFirst({
-        where: { sessionId, kind: AssessmentTaskKind.SCORE },
-      });
-      return presentSubmitted(session, task?.id ?? null);
+      const task = await this.scoreTask(sessionId);
+      return presentSubmitted(session, task?.id ?? null, autoSubmitted(task));
     }
     if (!OPEN.includes(session.status)) throw sessionOver();
 
-    const now = this.clock.now();
     const merged = { ...(session.answers as AnswerMap), ...checkAnswers(answers, session) };
+    const taskId = await this.markAttempt(session, merged, false);
+    return presentSubmitted(
+      { ...session, status: AssessmentSessionStatus.COMPLETED },
+      taskId,
+      false,
+    );
+  }
+
+  /**
+   * Marks an open attempt and closes it: the score, the attempt, the person's assignment and,
+   * for an applicant, their application. The caller holds the session row's lock.
+   *
+   * `onExpiry` is true when nobody submitted and the time ran out: the answers are the ones
+   * saved in time, the attempt is dated at its deadline, and the marking is flagged
+   * `auto_submitted` on its task so staff and the taker can tell it from a hand-in.
+   */
+  private async markAttempt(
+    session: Prisma.AssessmentSessionGetPayload<{
+      include: { distribution: true; assignment: true };
+    }>,
+    answers: AnswerMap,
+    onExpiry: boolean,
+  ): Promise<string> {
+    const sessionId = session.id;
+    const now = this.clock.now();
     const rows = await this.db.assessmentQuestion.findMany({
       where: { assessmentId: session.assessmentId, key: { in: session.questionOrder } },
     });
@@ -397,8 +453,9 @@ export class SessionsService extends PrismaRepository {
         type: row.type,
         options: row.options as string[],
         correctAnswer: row.correctAnswer,
+        correctAnswers: row.correctAnswers,
       }));
-    const marked = mark(questions, merged, session.distribution.passingScore);
+    const marked = mark(questions, answers, session.distribution.passingScore);
 
     const score = await this.db.assessmentScore.create({
       data: {
@@ -418,7 +475,12 @@ export class SessionsService extends PrismaRepository {
     });
     await this.db.assessmentSession.update({
       where: { id: sessionId },
-      data: { status: AssessmentSessionStatus.COMPLETED, answers: merged, completedAt: now },
+      data: {
+        status: AssessmentSessionStatus.COMPLETED,
+        answers,
+        // An attempt that ran out ended at its deadline, whenever that was noticed.
+        completedAt: onExpiry && session.expiresAt < now ? session.expiresAt : now,
+      },
     });
     await this.db.assessmentAssignment.update({
       where: { id: session.assignmentId },
@@ -454,13 +516,22 @@ export class SessionsService extends PrismaRepository {
           score_id: score.id,
           score_percentage: marked.scorePercentage,
           passed: marked.passed,
+          auto_submitted: onExpiry,
         },
         createdAt: now,
         startedAt: now,
         finishedAt: now,
       },
     });
-    return presentSubmitted({ ...session, status: AssessmentSessionStatus.COMPLETED }, taskId);
+    return taskId;
+  }
+
+  /** The record of an attempt's marking. Its result says whether it was marked on expiry. */
+  private scoreTask(sessionId: string) {
+    return this.db.assessmentTask.findFirst({
+      where: { sessionId, kind: AssessmentTaskKind.SCORE },
+      select: { id: true, result: true },
+    });
   }
 
   async status(sessionId: string, user: AuthenticatedUser | null) {
@@ -476,6 +547,8 @@ export class SessionsService extends PrismaRepository {
       assessment_id: session.assessmentId,
       user_id: session.userId,
       status: session.status,
+      /** True when the time ran out and the answers saved by then were marked, not handed in. */
+      auto_submitted: score ? autoSubmitted(await this.scoreTask(sessionId)) : false,
       score_percentage: score?.scorePercentage ?? null,
       passed: score?.passed ?? null,
       score_id: score ? String(score.id) : null,
@@ -514,8 +587,8 @@ export class SessionsService extends PrismaRepository {
     return presentEvent(event);
   }
 
-  async events(sessionId: string, eventType?: string) {
-    await this.assertExists(sessionId);
+  async events(sessionId: string, viewer: AuthenticatedUser, eventType?: string) {
+    await this.reviewed(sessionId, viewer);
     const events = await this.db.assessmentProctoringEvent.findMany({
       where: { sessionId, ...(eventType ? { eventType } : {}) },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -524,9 +597,8 @@ export class SessionsService extends PrismaRepository {
     return { events: events.map(presentEvent), total: events.length };
   }
 
-  async summary(sessionId: string) {
-    const session = await this.db.assessmentSession.findUnique({ where: { id: sessionId } });
-    if (!session) throw sessionNotFound();
+  async summary(sessionId: string, viewer: AuthenticatedUser) {
+    const session = await this.reviewed(sessionId, viewer);
     const [total, byType, range] = await Promise.all([
       this.db.assessmentProctoringEvent.count({ where: { sessionId } }),
       this.db.assessmentProctoringEvent.groupBy({
@@ -602,9 +674,9 @@ export class SessionsService extends PrismaRepository {
   private async assignOpenCohortAssessments(userId: string): Promise<void> {
     const student = await this.db.student.findUnique({
       where: { userId },
-      select: { cohortId: true, trackId: true },
+      select: { cohortId: true, trackId: true, status: true },
     });
-    if (!student?.cohortId) return;
+    if (!student?.cohortId || !isAssessmentEligible(student.status)) return;
     const missing = await this.db.assessmentDistribution.findMany({
       where: {
         status: AssessmentDistributionStatus.ACTIVE,
@@ -624,9 +696,15 @@ export class SessionsService extends PrismaRepository {
 
   // ── Expiry ─────────────────────────────────────────────────────────────────
 
-  /** Ends attempts whose time ran out and assignments whose window passed. Run by the worker. */
+  /**
+   * Run by the worker every minute: takes cohort assessments back from people who are not
+   * enrolled, ends attempts whose time ran out (marking what was saved) and closes assignments
+   * whose window passed.
+   */
   async sweep(): Promise<number> {
     const now = this.clock.now();
+    // First, so an attempt left open by someone who has withdrawn is closed, not marked.
+    const released = await this.releaseLeavers();
     const overdue = await this.db.assessmentSession.findMany({
       where: { status: { in: OPEN }, expiresAt: { lt: new Date(now.getTime() - SUBMIT_GRACE_MS) } },
       select: { id: true },
@@ -647,26 +725,38 @@ export class SessionsService extends PrismaRepository {
       },
       data: { status: AssessmentAssignmentStatus.EXPIRED },
     });
-    return overdue.length + lapsed.count;
+    return released + overdue.length + lapsed.count;
   }
 
   /**
-   * An attempt nobody submitted in time is not marked. It still counts as an attempt; the
-   * assignment reopens only if attempts remain and the window is still open.
+   * Ends an attempt nobody submitted in time. The answers saved before the deadline are marked
+   * exactly as a submission would be, so closing the page costs the taker nothing they had
+   * saved; the marking is flagged `auto_submitted`. An attempt with nothing saved has nothing
+   * to mark: it is `EXPIRED`, still counts as an attempt, and the assignment reopens only if
+   * attempts remain and the window is still open.
    */
   @Transactional()
-  private async expire(sessionId: string): Promise<void> {
+  private async expire(sessionId: string): Promise<Ended> {
     const now = this.clock.now();
+    // Whoever notices the deadline first (the worker, a poll, a late submission) does this once.
+    await this.db
+      .$queryRaw`SELECT id FROM assessment_sessions WHERE id = ${sessionId}::uuid FOR UPDATE`;
     const session = await this.db.assessmentSession.findUnique({
       where: { id: sessionId },
       include: { distribution: true, assignment: true },
     });
-    if (!session) return;
-    const ended = await this.db.assessmentSession.updateMany({
-      where: { id: sessionId, status: { in: OPEN } },
+    if (!session || !OPEN.includes(session.status)) return 'unchanged';
+
+    const saved = session.answers as AnswerMap;
+    if (Object.values(saved).some(isGiven)) {
+      await this.markAttempt(session, saved, true);
+      return 'marked';
+    }
+
+    await this.db.assessmentSession.update({
+      where: { id: sessionId },
       data: { status: AssessmentSessionStatus.EXPIRED, completedAt: now },
     });
-    if (!ended.count) return;
     const { distribution, assignment } = session;
     const canRetry =
       assignment.attemptsUsed < distribution.maxAttempts &&
@@ -683,6 +773,63 @@ export class SessionsService extends PrismaRepository {
         status: canRetry ? AssessmentAssignmentStatus.ASSIGNED : AssessmentAssignmentStatus.EXPIRED,
       },
     });
+    return 'expired';
+  }
+
+  // ── People who are no longer enrolled ──────────────────────────────────────
+
+  /**
+   * Takes a cohort's assessments back from people who are not its enrolled students: someone
+   * who has withdrawn or graduated, or who was assigned before they were enrolled. An
+   * assignment never started is removed, so nothing reminds them or reports it closed and
+   * staff counts stop including them. One with an attempt is kept for its score and closed
+   * (`EXPIRED`); an attempt still open is ended without marking.
+   *
+   * Called when a student's status changes (`userId`) and by the worker for everyone, which
+   * also repairs assignments made under the old rule. Assessments sent to a named person
+   * (`INDIVIDUAL`) and applicants' entry tests are left alone.
+   */
+  async releaseLeavers(userId?: string): Promise<number> {
+    const rows = await this.db.assessmentAssignment.findMany({
+      where: {
+        status: { in: OPEN_ASSIGNMENT },
+        applicationId: null,
+        ...(userId ? { userId } : { userId: { not: null } }),
+        user: { student: NOT_ASSESSMENT_ELIGIBLE },
+        distribution: {
+          targetType: AssessmentTargetType.GROUP,
+          assessment: { variant: { not: APPLICATION_VARIANT } },
+        },
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: SWEEP_BATCH,
+    });
+    for (const row of rows) await this.release(row.id);
+    return rows.length;
+  }
+
+  @Transactional()
+  private async release(assignmentId: string): Promise<void> {
+    await this.db
+      .$queryRaw`SELECT id FROM assessment_assignments WHERE id = ${assignmentId}::uuid FOR UPDATE`;
+    const assignment = await this.db.assessmentAssignment.findUnique({
+      where: { id: assignmentId },
+      select: { status: true, attemptsUsed: true },
+    });
+    if (!assignment || !OPEN_ASSIGNMENT.includes(assignment.status)) return;
+    if (assignment.attemptsUsed === 0) {
+      await this.db.assessmentAssignment.delete({ where: { id: assignmentId } });
+      return;
+    }
+    await this.db.assessmentSession.updateMany({
+      where: { assignmentId, status: { in: OPEN } },
+      data: { status: AssessmentSessionStatus.EXPIRED, completedAt: this.clock.now() },
+    });
+    await this.db.assessmentAssignment.update({
+      where: { id: assignmentId },
+      data: { status: AssessmentAssignmentStatus.EXPIRED },
+    });
   }
 
   // ── Access ─────────────────────────────────────────────────────────────────
@@ -698,8 +845,19 @@ export class SessionsService extends PrismaRepository {
   ): Promise<SessionRow> {
     const session = await this.db.assessmentSession.findUnique({ where: { id: sessionId } });
     if (!session) throw sessionNotFound();
+    if (!session.userId || session.userId === user?.id) return session;
+    // Someone else's attempt: staff only, to read, and a trainer or tutor only within their scope.
     const staffLooking = readOnly && user !== null && STAFF_ROLES.includes(user.role);
-    if (session.userId && session.userId !== user?.id && !staffLooking) throw sessionNotFound();
+    if (!staffLooking) throw sessionNotFound();
+    return this.reviewed(sessionId, user);
+  }
+
+  /** An attempt a member of staff is reviewing: any for an admin, their scope for a teacher. */
+  private async reviewed(sessionId: string, viewer: AuthenticatedUser): Promise<SessionRow> {
+    const session = await this.db.assessmentSession.findFirst({
+      where: { id: sessionId, ...sessionScope(viewer) },
+    });
+    if (!session) throw sessionNotFound();
     return session;
   }
 
@@ -713,16 +871,14 @@ export class SessionsService extends PrismaRepository {
     }
     if (!OPEN.includes(session.status)) throw sessionOver();
     if (this.isOver(session, this.clock.now())) {
-      await this.expire(sessionId);
-      throw sessionOver('Your time for this attempt has run out.');
+      const ended = await this.expire(sessionId);
+      throw sessionOver(
+        ended === 'marked'
+          ? 'Your time for this attempt has run out. The answers you had saved were submitted.'
+          : 'Your time for this attempt has run out.',
+      );
     }
     return session;
-  }
-
-  private async assertExists(sessionId: string): Promise<void> {
-    if (!(await this.db.assessmentSession.count({ where: { id: sessionId } }))) {
-      throw sessionNotFound();
-    }
   }
 
   private isOver(session: SessionRow, now: Date): boolean {
@@ -730,7 +886,7 @@ export class SessionsService extends PrismaRepository {
   }
 }
 
-/** Only this session's questions, each answered with text or a boolean. */
+/** Only this session's questions, each answered with text, a boolean or a list of options. */
 function checkAnswers(answers: Record<string, unknown>, session: SessionRow): AnswerMap {
   const known = new Set(session.questionOrder);
   const checked: AnswerMap = {};
@@ -743,9 +899,31 @@ function checkAnswers(answers: Record<string, unknown>, session: SessionRow): An
     }
     if (typeof value === 'boolean') checked[key] = value;
     else if (typeof value === 'string' && value.length <= MAX_ANSWER_CHARS) checked[key] = value;
-    else throw DomainError.validation('answers', 'Each answer must be text or true/false.');
+    else if (
+      Array.isArray(value) &&
+      value.length <= MAX_CHOICES &&
+      value.every((v): v is string => typeof v === 'string' && v.length <= MAX_ANSWER_CHARS)
+    )
+      checked[key] = value;
+    else
+      throw DomainError.validation(
+        'answers',
+        'Each answer must be text, true/false or a list of options.',
+      );
   }
   return checked;
+}
+
+/** The order this attempt is taken in. Shuffling never mixes an entry test's two sections. */
+function questionOrder(
+  questions: { key: string; section: string | null }[],
+  seed: string | null,
+): string[] {
+  const sections = new Map<string | null, string[]>();
+  for (const { key, section } of questions) {
+    sections.set(section, [...(sections.get(section) ?? []), key]);
+  }
+  return [...sections.values()].flatMap((keys) => (seed ? seededShuffle(keys, seed) : keys));
 }
 
 function presentStarted(
@@ -778,11 +956,13 @@ function presentStarted(
               type: question.type,
               question: question.question,
               options:
-                distribution.shuffleOptions && question.type === 'multiple_choice'
+                distribution.shuffleOptions &&
+                (question.type === 'multiple_choice' || question.type === 'multiple_selection')
                   ? seededShuffle(options, `${session.id}:${key}`)
                   : options,
               difficulty: question.difficulty,
               topic: question.topic,
+              section: question.section,
             },
           ],
         ];
@@ -794,14 +974,28 @@ function presentStarted(
   };
 }
 
-function presentSubmitted(session: SessionRow, taskId: string | null) {
+/** Whether a marking was made on expiry, from the task that recorded it. */
+function autoSubmitted(task: { result: unknown } | null): boolean {
+  const result = task?.result;
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    (result as { auto_submitted?: unknown }).auto_submitted === true
+  );
+}
+
+function presentSubmitted(session: SessionRow, taskId: string | null, onExpiry: boolean) {
   return {
     session_id: session.id,
     assignment_id: session.assignmentId,
     assessment_id: session.assessmentId,
     status: session.status,
     task_id: taskId,
-    message: 'Your assessment has been submitted.',
+    /** True when the time ran out and the answers saved by then were marked. */
+    auto_submitted: onExpiry,
+    message: onExpiry
+      ? 'Your time ran out. The answers you had saved were submitted and marked.'
+      : 'Your assessment has been submitted.',
   };
 }
 

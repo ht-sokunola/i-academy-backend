@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsEnum,
   IsOptional,
@@ -12,11 +13,17 @@ import {
   MaxLength,
   ValidateNested,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText } from '../../common/transformers';
 import { TrackStatus } from '../../generated/prisma/enums';
 
-export class ListTracksQueryDto extends PageQueryDto {
+export class ListTracksQueryDto extends SortedPageQuery([
+  'name',
+  'createdAt',
+  'status',
+  'tutors',
+  'cohorts',
+]) {
   @ApiPropertyOptional({ enum: TrackStatus, enumName: 'TrackStatus' })
   @IsOptional()
   @IsEnum(TrackStatus)
@@ -26,6 +33,13 @@ export class ListTracksQueryDto extends PageQueryDto {
   @IsOptional()
   @IsUUID()
   cohortId?: string;
+
+  @ApiPropertyOptional({ description: 'Matches the name or description' })
+  @IsOptional()
+  @PlainText()
+  @IsString()
+  @MaxLength(200)
+  search?: string;
 }
 
 export class SyllabusItemDto {
@@ -122,6 +136,18 @@ export class AddTutorsDto {
   tutors!: TrackTutorInputDto[];
 }
 
+export class ReplaceTutorsDto {
+  @ApiProperty({ type: [TrackTutorInputDto], description: 'Everyone who teaches it; may be empty' })
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ArrayUnique((item: TrackTutorInputDto) => item?.tutorId, {
+    message: 'Choose each tutor only once.',
+  })
+  @ValidateNested({ each: true })
+  @Type(() => TrackTutorInputDto)
+  tutors!: TrackTutorInputDto[];
+}
+
 export class TrackCohortDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty() name!: string;
@@ -135,7 +161,19 @@ export class TrackTutorDto {
   @ApiProperty() lastName!: string;
 }
 
+export class TrackLocksDto {
+  @ApiProperty() name!: boolean;
+  @ApiProperty() status!: boolean;
+  @ApiProperty({ type: [Boolean], description: 'One per syllabus item, in order' })
+  syllabus!: boolean[];
+}
+
 export class TrackDto {
+  @ApiPropertyOptional({
+    type: TrackLocksDto,
+    description: 'What a running cohort depends on, so it cannot be changed. One track, signed in',
+  })
+  locks?: TrackLocksDto;
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty() name!: string;
   @ApiProperty() description!: string;

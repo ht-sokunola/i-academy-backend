@@ -15,7 +15,12 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import { listOf, ListQueryDto } from '../assessments/assessments.dto';
 import { EmailOutbox } from '../email/email-outbox.service';
-import { DEFAULT_PREFERENCES, NotificationPolicy } from './notification-policy.service';
+import {
+  DEFAULT_PREFERENCES,
+  fromRow,
+  NotificationPolicy,
+  type NotificationPreferences,
+} from './notification-policy.service';
 import type { CreateNotificationDto, InboxQueryDto, PreferencesDto } from './notifications.dto';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,6 +175,21 @@ export class NotificationsService extends PrismaRepository {
     return cohort.id;
   }
 
+  /**
+   * Who a draft would reach if this caller pressed send now. It counts the very condition the
+   * send inserts by (`audience`), so the two cannot disagree; people can still join or leave
+   * the audience between the preview and the send.
+   */
+  async recipientCount(id: string, user: AuthenticatedUser) {
+    const row = await this.find(id, user);
+    if (row.sentAt) {
+      return { notification_id: id, status: 'sent' as const, recipients: row.totalRecipients };
+    }
+    const [{ count }] = await this.db.$queryRaw<{ count: number }[]>`
+      SELECT COUNT(*)::int AS "count" FROM "users" u WHERE ${await this.audience(row, user)}`;
+    return { notification_id: id, status: 'draft' as const, recipients: count };
+  }
+
   async send(id: string, user: AuthenticatedUser) {
     await this.find(id, user);
     const { row, copies } = await this.deliver(id, user);
@@ -297,6 +317,12 @@ export class NotificationsService extends PrismaRepository {
         SELECT 1 FROM "students" s
         WHERE s."user_id" = u."id" AND s."cohort_id" = ${row.cohortId}::uuid)`);
     }
+    if (!row.targetUserIds.length) {
+      // Someone who withdrew has left. They hear from us only when they are named.
+      conditions.push(Prisma.sql`NOT EXISTS (
+        SELECT 1 FROM "students" s
+        WHERE s."user_id" = u."id" AND s."status" = 'WITHDRAWN')`);
+    }
     if (!isAdmin(sender)) {
       const taught = await this.db.trackTutor.findMany({
         where: { tutor: { userId: sender.id } },
@@ -402,31 +428,38 @@ export class NotificationsService extends PrismaRepository {
     return userId;
   }
 
-  async preferences(userId: string | undefined, user: AuthenticatedUser) {
+  async preferences(
+    userId: string | undefined,
+    user: AuthenticatedUser,
+  ): Promise<NotificationPreferences> {
     const id = await this.subject(userId, user);
     const row = await this.db.notificationPreference.findUnique({ where: { userId: id } });
-    if (!row) return { ...DEFAULT_PREFERENCES };
-    return {
-      email_notifications: row.emailNotifications,
-      sms_notifications: row.smsNotifications,
-      push_notifications: row.pushNotifications,
-      weekly_reports: row.weeklyReports,
-    };
+    return row ? fromRow(row) : { ...DEFAULT_PREFERENCES };
   }
 
-  async setPreferences(userId: string | undefined, dto: PreferencesDto, user: AuthenticatedUser) {
+  /**
+   * Replaces the switches. Each may arrive under its current name or its deprecated one (the
+   * current name wins); the DTO has already refused a request that names neither. Only an old
+   * client can leave `update_emails` out, and then what is stored for it stays.
+   */
+  async setPreferences(
+    userId: string | undefined,
+    dto: PreferencesDto,
+    user: AuthenticatedUser,
+  ): Promise<NotificationPreferences> {
     const id = await this.subject(userId, user);
     const data = {
-      emailNotifications: dto.email_notifications,
-      smsNotifications: dto.sms_notifications,
-      pushNotifications: dto.push_notifications,
-      weeklyReports: dto.weekly_reports,
+      emailEnabled: (dto.email_enabled ?? dto.email_notifications) as boolean,
+      reminderEmails: (dto.reminder_emails ?? dto.push_notifications) as boolean,
+      resultEmails: (dto.result_emails ?? dto.weekly_reports) as boolean,
+      inboxCopyEmails: (dto.inbox_copy_emails ?? dto.sms_notifications) as boolean,
+      ...(dto.update_emails === undefined ? {} : { updateEmails: dto.update_emails }),
     };
-    await this.db.notificationPreference.upsert({
+    const row = await this.db.notificationPreference.upsert({
       where: { userId: id },
       create: { userId: id, ...data },
       update: data,
     });
-    return { ...dto };
+    return fromRow(row);
   }
 }

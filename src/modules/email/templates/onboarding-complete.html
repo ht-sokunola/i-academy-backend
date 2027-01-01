@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Mulish:ital,wght@0,200..1000;1,200..1000&display=swap"
     rel="stylesheet" />
-  <title>Welcome! Your Onboarding is Complete</title>
+  <title>Welcome to Heirs Tech Academy</title>
   <style>
     body,
     p,
@@ -118,55 +118,41 @@
                     margin-bottom: 24px;
                     margin-top: 0;
                   ">
-                Onboarding Complete
+                Welcome to Heirs Tech Academy
               </h2>
               <div style="font-size: 20px; font-weight: 600; color: #1a1a1a; margin-bottom: 16px">
                 Hi {{ .Name }},
               </div>
               <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-bottom: 24px">
                 <p style="margin-bottom: 16px">
-                  Congratulations! Your onboarding to the Heirs Technologies
-                  {{ .TrackName }} Training Program is now complete.
+                  Congratulations! Your onboarding has been reviewed and you are now enrolled as a
+                  student of Heirs Tech Academy. We are thrilled to welcome you officially.
                 </p>
 
-                <p style="margin-bottom: 16px">
-                  We are thrilled to officially welcome you to the {{ .Year }} cohort of our
-                  training program. Your commitment to submitting all required documents and
-                  confirming your acceptance demonstrates your dedication to this journey.
-                </p>
-
-                <p style="font-weight: 700; color: #1a1a1a; margin-top: 24px">Program Details:</p>
+                <p style="font-weight: 700; color: #1a1a1a; margin-top: 24px">Your details:</p>
                 <ul>
-                  <li>Track: {{ .ApplicantTrack }}</li>
-                  <li>Start Date: {{ .CohortStartDate }}</li>
-                  <li>End Date: {{ .CohortEndDate }}</li>
-                  <li>Duration: {{ .CohortDuration }} months</li>
-                  <li>
-                    Learning Platform: Microsoft Teams, LMS and Heirs Tech Academy portal (link and
-                    resources will be shared separately)
-                  </li>
+                  {{ .EnrolmentDetails }}
                 </ul>
 
-                <p style="font-weight: 700; color: #1a1a1a; margin-top: 24px">What's Next:</p>
+                <p style="font-weight: 700; color: #1a1a1a; margin-top: 24px">What's next:</p>
                 <ol style="padding-left: 20px">
                   <li style="margin-bottom: 8px">
-                    Set up your dedicated Microsoft Outlook email address if you haven't already
+                    {{ .AccessStep }} {{ .Email }}.
                   </li>
                   <li style="margin-bottom: 8px">
-                    Familiarize yourself with the curriculum materials attached to your onboarding
-                    confirmation
+                    Set up your dedicated Microsoft Outlook email address if you haven't already
                   </li>
                   <li style="margin-bottom: 8px">
                     Prepare your laptop and ensure you have a stable internet connection
                   </li>
                   <li style="margin-bottom: 8px">
-                    Be ready for the orientation program on {{ .OrientationDate }} at 8:00 AM (for
-                    in-person participants)
+                    Be ready for the orientation programme (for in-person participants); the date,
+                    time and venue will be sent to you separately
                   </li>
                 </ol>
 
                 <p style="font-weight: 700; color: #1a1a1a; margin-top: 24px">
-                  Important Reminders:
+                  Important reminders:
                 </p>
                 <ul>
                   <li>
@@ -176,18 +162,13 @@
                   <li>Check your email regularly for important updates and announcements</li>
                   <li>
                     If you have any questions or concerns, reach out to
-                    <a href="mailto:mercy.ajiboye@heirstechnologies.com"
-                      style="color: #fe0000; text-decoration: none">Mercy Ajiboye</a>
+                    <a href="mailto:{{ .SupportEmail }}"
+                      style="color: #fe0000; text-decoration: none">the Heirs Tech Academy team</a>
                   </li>
                 </ul>
-
-                <p style="margin-top: 16px">
-                  You can now log in to the Heirs Tech Academy portal using the email and password you
-                  registered with to track your progress and access resources.
-                </p>
               </div>
               <div align="center">
-                <a href="{{ .LoginUrl }}" class="button" style="color: #ffffff">Log In to Portal</a>
+                <a href="{{ .ActionUrl }}" class="button" style="color: #ffffff">{{ .ActionLabel }}</a>
               </div>
 
               <div style="
@@ -198,12 +179,8 @@
 
               <div class="signature">
                 <div style="font-weight: 700; color: #1a1a1a; font-size: 18px; margin-bottom: 4px">
-                  Mercy Ajiboye
+                  Heirs Tech Academy
                 </div>
-                <div style="color: #fe0000; font-weight: 600; font-size: 14px; margin-bottom: 4px">
-                  Program Coordinator
-                </div>
-                <div style="color: #666; font-size: 14px; margin-bottom: 16px">Heirs Tech Academy</div>
               </div>
             </td>
           </tr>

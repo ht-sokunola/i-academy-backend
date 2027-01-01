@@ -103,6 +103,7 @@ export class ResourcesService extends PrismaRepository {
   async create(input: CreateResourceDto, user: AuthenticatedUser) {
     await this.assertMayUseTrack(input.trackId, user);
     this.assertFileBelongsToTrack(input.url, input.trackId);
+    this.assertFileBelongsToTrack(input.thumbnail, input.trackId, undefined, 'thumbnail');
     const resource = await this.db.resource.create({
       data: {
         title: input.title,
@@ -132,6 +133,7 @@ export class ResourcesService extends PrismaRepository {
     const trackId = input.trackId ?? current.trackId;
     const url = input.url ?? current.url;
     if (input.url || input.trackId) this.assertFileBelongsToTrack(url, trackId, current.url);
+    this.assertFileBelongsToTrack(input.thumbnail, trackId, current.thumbnail, 'thumbnail');
     const updated = await this.db.resource.update({
       where: { id },
       data: {
@@ -225,12 +227,19 @@ export class ResourcesService extends PrismaRepository {
 
   /**
    * A stored file must have been uploaded for the resource's own track, so a resource cannot be
-   * pointed at another track's file. A file the resource already had is left alone.
+   * pointed at another track's file, whether it is named by its key or by the bucket's full
+   * address. A file the resource already had is left alone.
    */
-  private assertFileBelongsToTrack(url: string, trackId: string, existingUrl?: string): void {
-    if (!isResourceKey(url) || url === existingUrl) return;
-    if (!url.startsWith(`${RESOURCE_KEY_PREFIX}${trackId}/`)) {
-      throw DomainError.validation('url', 'Upload the file for this track first.');
+  private assertFileBelongsToTrack(
+    value: string | null | undefined,
+    trackId: string,
+    existing?: string | null,
+    field: 'url' | 'thumbnail' = 'url',
+  ): void {
+    if (!value || value === existing) return;
+    const key = this.fileKey(value);
+    if (key && !key.startsWith(`${RESOURCE_KEY_PREFIX}${trackId}/`)) {
+      throw DomainError.validation(field, 'Upload the file for this track first.');
     }
   }
 

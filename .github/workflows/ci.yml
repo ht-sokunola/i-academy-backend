@@ -4,9 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call: # release.yml runs these same jobs before it builds anything
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A release gets a group of its own: in a called workflow `github` is the caller's, so a push to
+  # main would otherwise cancel the release's checks, and the release would cancel main's.
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:

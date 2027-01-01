@@ -466,6 +466,12 @@ export const STUDENTS: DemoStudent[] = STUDENT_ROWS.map(
   }),
 );
 
+/**
+ * The graduate who is given no certificate (Tolulope Bankole, Product Design), so the admin's
+ * "issue certificates" screen has someone eligible to show. The other graduates all hold one.
+ */
+export const UNCERTIFIED_GRADUATE = demoEmail('student23');
+
 export interface DemoApplicant {
   n: number;
   email: string;

@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+import type { AiSettings } from '../ai-provider/ai-provider.types';
 import { readableType } from './documents.service';
 import { ClaudeDocumentReader } from './reader/claude-document-reader';
 import {
@@ -35,11 +35,16 @@ const found = {
   expiry_date: '2029-01-31',
 };
 
-const configFor = (ai: Record<string, unknown>) =>
-  ({ getOrThrow: () => ({ ai }) }) as unknown as ConfigService;
+const configFor = (ai: Record<string, unknown>) => ai as unknown as AiSettings;
+const TIMEOUT_MS = 1_000;
 
 const reply = (status: number, body: unknown) =>
-  ({ ok: status < 400, status, json: () => Promise.resolve(body) }) as Response;
+  ({
+    ok: status < 400,
+    status,
+    headers: new Headers(),
+    json: () => Promise.resolve(body),
+  }) as Response;
 
 type Sent = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -90,6 +95,7 @@ describe('document readers', () => {
     );
     const reader = new GoogleDocumentReader(
       configFor({ provider: 'google', apiKey: 'test-key', model: 'gemini-test' }),
+      TIMEOUT_MS,
     );
 
     const reading = await reader.read(pdf);
@@ -111,6 +117,7 @@ describe('document readers', () => {
   it('treats a blocked Gemini prompt as final and an empty answer as worth another try', async () => {
     const reader = new GoogleDocumentReader(
       configFor({ provider: 'google', apiKey: 'k', model: 'm' }),
+      TIMEOUT_MS,
     );
     fetchMock.mockResolvedValueOnce(reply(200, { promptFeedback: { blockReason: 'SAFETY' } }));
     await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: false });
@@ -129,6 +136,7 @@ describe('document readers', () => {
     fetchMock.mockResolvedValue(ok);
     const reader = new OpenAiDocumentReader(
       configFor({ provider: 'openai', apiKey: 'test-key', model: 'gpt-test', azure: {} }),
+      TIMEOUT_MS,
     );
 
     expect(await reader.read(pdf)).toMatchObject({ documentNumber: 'A01234567' });
@@ -175,6 +183,7 @@ describe('document readers', () => {
           apiVersion: '2024-10-21',
         },
       }),
+      TIMEOUT_MS,
     );
 
     await reader.read(pdf);
@@ -189,6 +198,7 @@ describe('document readers', () => {
   it('sorts OpenAI failures into final and worth another try, without echoing the reply', async () => {
     const reader = new OpenAiDocumentReader(
       configFor({ provider: 'openai', apiKey: 'k', model: 'm', azure: {} }),
+      TIMEOUT_MS,
     );
     fetchMock.mockResolvedValueOnce(reply(401, { error: { message: 'bad key sk-secret' } }));
     const rejected = await reader.read(pdf).catch((err: unknown) => err as DocumentReadError);
@@ -232,6 +242,7 @@ describe('document readers', () => {
     const reader = () =>
       new ClaudeDocumentReader(
         configFor({ provider: 'anthropic', apiKey: 'test-key', model: 'claude-test' }),
+        TIMEOUT_MS,
       );
     /** The SDK may hand `fetch` a Request or a URL with init; read the body either way. */
     const claudeBody = async (): Promise<Sent> => {

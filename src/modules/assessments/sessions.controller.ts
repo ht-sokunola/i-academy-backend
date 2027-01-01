@@ -103,14 +103,18 @@ export class SessionsController {
 
   @Get('sessions/:id/events')
   @ApiOperation({ summary: 'The proctoring events of an attempt' })
-  events(@Param('id', ParseId) id: string, @Query() query: ListEventsQueryDto) {
-    return this.sessions.events(id, query.event_type);
+  events(
+    @Param('id', ParseId) id: string,
+    @Query() query: ListEventsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.sessions.events(id, user, query.event_type);
   }
 
   @Get('sessions/:id/summary')
   @ApiOperation({ summary: 'Violations and integrity score of an attempt' })
-  summary(@Param('id', ParseId) id: string) {
-    return this.sessions.summary(id);
+  summary(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.sessions.summary(id, user);
   }
 
   @Public()

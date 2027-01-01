@@ -138,7 +138,7 @@
               <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-bottom: 24px">
                 <p style="margin-bottom: 16px">
                   Thank you for completing your assessment for the Heirs Technologies
-                  {{ .TrackName }} Training Program. We have completed the
+                  {{ .ProgrammeName }}. We have completed the
                   grading process, and your results are now available.
                 </p>
 
@@ -173,14 +173,14 @@
               <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-top: 24px">
                 <p style="margin-bottom: 16px">
                   Thank you for your effort and commitment throughout this assessment. Your
-                  performance demonstrates your dedication to the program. We will be in touch
+                  performance demonstrates your dedication to the programme. We will be in touch
                   shortly with information regarding the next steps in the selection process.
                 </p>
                 <p style="margin-bottom: 16px">
                   If you have any questions about your results or require any clarification,
                   please don't hesitate to contact
-                  <a href="mailto:mercy.ajiboye@heirstechnologies.com"
-                    style="color: #fe0000; text-decoration: none">Mercy Ajiboye</a>.
+                  <a href="mailto:{{ .SupportEmail }}"
+                    style="color: #fe0000; text-decoration: none">the Heirs Tech Academy team</a>.
                 </p>
               </div>
 
@@ -192,12 +192,8 @@
 
               <div class="signature">
                 <div style="font-weight: 700; color: #1a1a1a; font-size: 18px; margin-bottom: 4px">
-                  Mercy Ajiboye
+                  Heirs Tech Academy
                 </div>
-                <div style="color: #fe0000; font-weight: 600; font-size: 14px; margin-bottom: 4px">
-                  Program Coordinator
-                </div>
-                <div style="color: #666; font-size: 14px; margin-bottom: 16px">Heirs Tech Academy</div>
               </div>
             </td>
           </tr>

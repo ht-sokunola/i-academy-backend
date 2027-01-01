@@ -8,10 +8,11 @@ import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { ApplicationStatus, CohortStatus, Role, UserStatus } from '../../generated/prisma/enums';
+import { applicationsCloseAt } from '../cohorts/cohort-dates';
 import { AccountMailer } from '../identity/account-mailer.service';
-import { PasswordHasher } from '../identity/password-hasher.service';
-import { PasswordPolicyService } from '../identity/password-policy.service';
+import { NO_PASSWORD } from '../identity/password-hasher.service';
 import { UserAccountRepository } from '../identity/user-account.repository';
+import { ApplicantLinkService } from './applicant-link.service';
 
 export interface ApplicationLink {
   formId: string;
@@ -24,45 +25,31 @@ const nonceInvalid = () =>
   DomainError.badRequest(ErrorCode.LINK_INVALID, 'Verification link is invalid or has expired.');
 
 /**
- * First step of applying: an email and password create a pending account, and a one-time link
- * to the cohort's application form is emailed to that address.
+ * First step of applying: an email creates a pending account, and a one-time link to the
+ * cohort's application form is emailed to that address. No password is taken here: whoever types
+ * an address has not shown it is theirs (decision 45). It is chosen from the welcome email.
  */
 @Injectable()
 export class ApplicantRegistrationService extends PrismaRepository {
   constructor(
     txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
     private readonly users: UserAccountRepository,
-    private readonly hasher: PasswordHasher,
-    private readonly passwordPolicy: PasswordPolicyService,
     private readonly mailer: AccountMailer,
+    private readonly applicantLinks: ApplicantLinkService,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {
     super(txHost);
   }
 
-  async register(email: string, password: string): Promise<ApplicationLink> {
+  /**
+   * Returns null when no application link went out: the address has applied to this cohort
+   * already, or has had its emails for this hour. The caller must not say which (or that it
+   * happened at all): the answer would tell a stranger who has applied. Someone who has
+   * applied is told so by email, with a link to their application.
+   */
+  async register(email: string): Promise<ApplicationLink | null> {
     const now = this.clock.now();
-    const cohort = await this.db.cohort.findFirst({
-      where: { acceptingApplications: true, status: CohortStatus.ACTIVE },
-    });
-    if (!cohort) {
-      throw DomainError.badRequest(
-        ErrorCode.APPLICATIONS_CLOSED,
-        'No cohort is accepting applications at the moment.',
-      );
-    }
-    if (cohort.applicationStartAt && now < cohort.applicationStartAt) {
-      throw DomainError.badRequest(
-        ErrorCode.APPLICATIONS_CLOSED,
-        'Applications for the current cohort have not opened yet.',
-      );
-    }
-    if (cohort.applicationEndAt && now > cohort.applicationEndAt) {
-      throw DomainError.badRequest(
-        ErrorCode.APPLICATIONS_CLOSED,
-        'Applications for the current cohort have closed.',
-      );
-    }
+    const cohort = await this.openCohort(now);
     if (!cohort.applicationFormId) {
       throw DomainError.badRequest(
         ErrorCode.APPLICATIONS_CLOSED,
@@ -70,38 +57,48 @@ export class ApplicantRegistrationService extends PrismaRepository {
       );
     }
 
-    const existing = await this.users.findByEmail(email);
-    let passwordHash: string | null = null;
-    if (existing) {
-      const applied = await this.db.application.count({
-        where: {
-          applicantEmail: { equals: email, mode: 'insensitive' },
-          cohortId: cohort.id,
-          status: {
-            notIn: [ApplicationStatus.REJECTED, ApplicationStatus.ADMISSION_REJECTED],
-          },
-        },
-      });
-      if (applied > 0) {
-        throw DomainError.conflict(
-          ErrorCode.ALREADY_APPLIED,
-          'You have already applied to this cohort. Check your email for your application status.',
-        );
-      }
-    } else {
-      // Network call and slow hash stay outside the transaction.
-      await this.passwordPolicy.assertAcceptable(password);
-      passwordHash = await this.hasher.hash(password);
+    if (!(await this.applicantLinks.mayEmail(email))) return null;
+
+    const [applied] = await this.db.$queryRaw<{ id: string }[]>`
+      SELECT id FROM applications
+      WHERE lower(applicant_email) = ${email} AND cohort_id = ${cohort.id}::uuid
+        AND status::text NOT IN (${ApplicationStatus.REJECTED}, ${ApplicationStatus.ADMISSION_REJECTED})
+      ORDER BY submitted_at DESC, id DESC LIMIT 1`;
+    if (applied) {
+      await this.applicantLinks.send(applied.id, 'already-applied');
+      return null;
     }
 
-    const { link, emailId } = await this.createLink(
-      email,
-      passwordHash,
-      cohort.id,
-      cohort.applicationFormId,
-    );
+    const { link, emailId } = await this.createLink(email, cohort.id, cohort.applicationFormId);
     await this.mailer.dispatch([emailId]);
     return link;
+  }
+
+  /**
+   * The cohort people can apply to now: the running one or the next. Their windows never overlap,
+   * but one that has just closed stays switched on until the next sweep.
+   */
+  private async openCohort(now: Date) {
+    const cohorts = await this.db.cohort.findMany({
+      where: {
+        acceptingApplications: true,
+        status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] },
+      },
+      orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
+    });
+    const notClosed = cohorts.filter(
+      (c) => !c.applicationEndAt || now < applicationsCloseAt(c.applicationEndAt),
+    );
+    const open = notClosed.find((c) => !c.applicationStartAt || now >= c.applicationStartAt);
+    if (open) return open;
+    throw DomainError.badRequest(
+      ErrorCode.APPLICATIONS_CLOSED,
+      !cohorts.length
+        ? 'No cohort is accepting applications at the moment.'
+        : notClosed.length
+          ? 'Applications for the next cohort have not opened yet.'
+          : 'Applications for the current cohort have closed.',
+    );
   }
 
   /** Who a link belongs to, without using it up. */
@@ -132,7 +129,6 @@ export class ApplicantRegistrationService extends PrismaRepository {
   @Transactional()
   private async createLink(
     email: string,
-    newPasswordHash: string | null,
     cohortId: string,
     formId: string,
   ): Promise<{ link: ApplicationLink; emailId: string }> {
@@ -140,8 +136,7 @@ export class ApplicantRegistrationService extends PrismaRepository {
       (await this.users.findByEmail(email)) ??
       (await this.users.create({
         email,
-        // Present whenever the account is new; an account created meanwhile keeps its own.
-        passwordHash: newPasswordHash ?? '!no-password',
+        passwordHash: NO_PASSWORD,
         role: Role.STUDENT,
         status: UserStatus.PENDING,
       }));

@@ -168,6 +168,9 @@ describe('Meetings', () => {
     it('needs a provider, then creates the call there and invites the track’s students', async () => {
       const none = await api().post('/api/v1/meetings').set(as(admin)).send(body()).expect(422);
       expect(none.body.code).toBe('MEETING_PROVIDER_NOT_SET');
+      // Only the super admin can change it, so the message must not send people to an admin.
+      expect(none.body.message).toContain('The super admin can choose');
+      expect(none.body.message).not.toMatch(/an admin/i);
 
       await choose({
         provider: 'google_meet',
@@ -328,6 +331,8 @@ describe('Meetings', () => {
       expect(global.body.data).toMatchObject({
         min_attendance_percentage: 50,
         course_min_attendance_percentage: 75,
+        at_risk_min_marked_sessions: 3,
+        at_risk_min_assessment_pass_percentage: 50,
         is_default: true,
       });
       await api()
@@ -461,8 +466,85 @@ describe('Meetings', () => {
         .expect(200);
     const titles = (response: { body: { data: { title: string }[] } }) =>
       response.body.data.map((row) => row.title).sort();
+    const minMarkedSessions = (sessions: number) =>
+      api()
+        .put('/api/v1/meetings/attendance-settings')
+        .set(as(superAdmin))
+        .send({ at_risk_min_marked_sessions: sessions })
+        .expect(200);
+
+    it('lists nobody as below the minimum before enough of their sessions are marked', async () => {
+      await choose({ provider: 'zoom', zoom }).expect(200);
+      const hold = async (title: string, start: string, end: string) => {
+        const meeting = await create(admin, { title, start_time: start, end_time: end });
+        await api()
+          .post(`/api/v1/meetings/${meeting.id}/participants`)
+          .set(as(admin))
+          .send({ email: bola.email })
+          .expect(201);
+        return meeting;
+      };
+      const first = await hold('One', '2027-01-20T13:00:00.000Z', '2027-01-20T14:00:00.000Z');
+      const second = await hold('Two', '2027-01-20T15:00:00.000Z', '2027-01-20T16:00:00.000Z');
+      const third = await hold('Three', '2027-01-20T17:00:00.000Z', '2027-01-20T18:00:00.000Z');
+      ctx.clock.set('2027-01-21T09:00:00.000Z');
+
+      // Absent from the only marked session: 0%, and not yet anyone's business.
+      await mark(admin, first.id, bola.email, false);
+      const one = await overview(admin).expect(200);
+      expect(one.body.at_risk).toEqual({
+        threshold: 75,
+        min_marked_sessions: 3,
+        count: 0,
+        students: [],
+      });
+      expect(one.body.stats).toMatchObject({ marked_count: 1, below_threshold_count: 0 });
+      await mark(admin, second.id, bola.email, false);
+      expect((await overview(admin).expect(200)).body.at_risk.count).toBe(0);
+
+      // The third marked session is the default minimum.
+      await mark(admin, third.id, bola.email, true);
+      const three = await overview(admin).expect(200);
+      expect(three.body.at_risk).toMatchObject({ min_marked_sessions: 3, count: 1 });
+      expect(three.body.at_risk.students[0]).toMatchObject({
+        user_id: bola.id,
+        sessions_counted: 3,
+        sessions_attended: 1,
+        attendance_rate: 33,
+      });
+      // The at-risk list is the same check, so it names the same student.
+      const atRisk = await api().get('/api/v1/students/at-risk').set(as(admin)).expect(200);
+      expect(atRisk.body.data.map((row: { user: { id: string } }) => row.user.id)).toEqual([
+        bola.id,
+      ]);
+
+      // A student who is no longer enrolled is on neither list.
+      await ctx.prisma.student.update({
+        where: { userId: bola.id },
+        data: { status: StudentStatus.WITHDRAWN },
+      });
+      expect((await overview(admin).expect(200)).body.at_risk.count).toBe(0);
+      expect(
+        (await api().get('/api/v1/students/at-risk').set(as(admin)).expect(200)).body.data,
+      ).toEqual([]);
+
+      // It is an academy-wide rule: a meeting cannot carry its own.
+      const perMeeting = await api()
+        .put(`/api/v1/meetings/attendance-settings/${first.id}`)
+        .set(as(admin))
+        .send({ at_risk_min_marked_sessions: 1 });
+      expect(perMeeting.status).toBe(400);
+      expect(perMeeting.body.field).toBe('at_risk_min_marked_sessions');
+      const perMeetingPass = await api()
+        .put(`/api/v1/meetings/attendance-settings/${first.id}`)
+        .set(as(admin))
+        .send({ at_risk_min_assessment_pass_percentage: 10 });
+      expect(perMeetingPass.body.field).toBe('at_risk_min_assessment_pass_percentage');
+    });
 
     it('gives staff the figures, who is below the minimum, and the sessions in their scope', async () => {
+      // These follow one or two sessions, so they judge attendance from the first mark.
+      await minMarkedSessions(1);
       await choose({ provider: 'zoom', zoom }).expect(200);
       // The clock stands at 12:00 in Lagos on 20 January.
       const morning = await create(admin, {
@@ -498,7 +580,12 @@ describe('Meetings', () => {
         sessions_today: 2,
         sessions_needing_entry: 0,
       });
-      expect(before.body.at_risk).toEqual({ threshold: 75, count: 0, students: [] });
+      expect(before.body.at_risk).toEqual({
+        threshold: 75,
+        min_marked_sessions: 1,
+        count: 0,
+        students: [],
+      });
       expect(before.body.cohorts).toEqual([{ id: cohortId, name: 'Cohort 7' }]);
       expect(before.body.data[0]).toMatchObject({
         title: 'Cloud class',
@@ -650,7 +737,12 @@ describe('Meetings', () => {
         .send({ course_min_attendance_percentage: 0 })
         .expect(200);
       const relaxed = await overview(admin).expect(200);
-      expect(relaxed.body.at_risk).toEqual({ threshold: 0, count: 0, students: [] });
+      expect(relaxed.body.at_risk).toEqual({
+        threshold: 0,
+        min_marked_sessions: 1,
+        count: 0,
+        students: [],
+      });
       expect(relaxed.body.stats.below_threshold_count).toBe(0);
     });
 
@@ -724,6 +816,8 @@ describe('Meetings', () => {
     });
 
     it('narrows the figures to one cohort', async () => {
+      // These follow one or two sessions, so they judge attendance from the first mark.
+      await minMarkedSessions(1);
       await choose({ provider: 'zoom', zoom }).expect(200);
       const meeting = await create(admin);
       ctx.clock.set('2027-01-22T12:00:00+01:00');

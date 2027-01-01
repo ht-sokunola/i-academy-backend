@@ -1,6 +1,6 @@
 import { ClsService } from 'nestjs-cls';
 import request from 'supertest';
-import { CohortStatus, Role, TrackStatus } from '../src/generated/prisma/enums';
+import { CohortStatus, Role, StudentStatus, TrackStatus } from '../src/generated/prisma/enums';
 import { AssessmentGenerationService } from '../src/modules/assessments/assessment-generation.service';
 import { StudentAssessmentNotices } from '../src/modules/notifications/student-assessment-notices.service';
 import {
@@ -18,10 +18,11 @@ const OPENS = '2027-01-19T08:00:00.000Z';
 const CLOSES = '2027-01-27T08:00:00.000Z';
 const TITLE = 'Week 3 quiz';
 const ALL_ON = {
-  email_notifications: true,
-  sms_notifications: false,
-  push_notifications: true,
-  weekly_reports: true,
+  email_enabled: true,
+  update_emails: true,
+  reminder_emails: true,
+  result_emails: true,
+  inbox_copy_emails: false,
 };
 
 /** The fake generator's answer key: question n has option `(n - 1) % 4` as its right answer. */
@@ -196,6 +197,21 @@ describe('Student assessment notices', () => {
       expect(await emailsTo(ada)).toEqual(['student-assessment-assigned']);
     });
 
+    it('passes over a student who has withdrawn, unless it was given to them by name', async () => {
+      await published();
+      await published({
+        target_type: 'INDIVIDUAL',
+        recipients: [{ email: ada.email, name: 'Ada' }],
+      });
+      await ctx.prisma.student.updateMany({
+        where: { userId: { in: [ada.id, bola.id] } },
+        data: { status: StudentStatus.WITHDRAWN },
+      });
+      expect((await sweep()).assigned).toBe(1);
+      expect(await emailsTo(ada)).toEqual(['student-assessment-assigned']);
+      expect(await emailsTo(bola)).toEqual([]);
+    });
+
     it('says when it opens if that is still to come', async () => {
       await published({ available_from: '2027-01-22T08:00:00.000Z' });
       await sweep();
@@ -217,7 +233,7 @@ describe('Student assessment notices', () => {
     });
 
     it('is not sent to someone who switched session and assessment emails off', async () => {
-      await prefer(ada, { email_notifications: false });
+      await prefer(ada, { email_enabled: false });
       await published();
       expect(await sweep()).toMatchObject({ assigned: 1 });
       expect(await emailsTo(ada)).toEqual([]);
@@ -235,7 +251,7 @@ describe('Student assessment notices', () => {
   describe('closing soon', () => {
     it('reminds whoever has not finished, once, inside the reminder period only', async () => {
       const cara = await student();
-      await prefer(cara, { push_notifications: false });
+      await prefer(cara, { reminder_emails: false });
       const distributionId = await published();
       await sits(bola, distributionId, 4);
       await sweep();
@@ -313,7 +329,7 @@ describe('Student assessment notices', () => {
     });
 
     it('names the day it was closed by hand, and respects the switch', async () => {
-      await prefer(bola, { email_notifications: false });
+      await prefer(bola, { email_enabled: false });
       const distributionId = await published();
       await sweep();
       ctx.clock.set('2027-01-22T10:00:00.000Z');
@@ -338,7 +354,7 @@ describe('Student assessment notices', () => {
 
   describe('marked', () => {
     it('sends the score once, to those who want results by email', async () => {
-      await prefer(ada, { weekly_reports: false });
+      await prefer(ada, { result_emails: false });
       const distributionId = await published({ max_attempts: 2 });
       await sits(bola, distributionId, 3);
       await sits(ada, distributionId, 1);

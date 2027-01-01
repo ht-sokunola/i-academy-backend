@@ -208,6 +208,32 @@ describe('Notifications', () => {
     expect(res.body.code).toBe('NO_RECIPIENTS');
   });
 
+  it('leaves out students who have withdrawn, unless they are named', async () => {
+    const fromTutor = await create(tutor);
+    await ctx.prisma.student.update({
+      where: { userId: ada.id },
+      data: { status: StudentStatus.WITHDRAWN },
+    });
+    const byCohort = await create(admin, { cohort: 'Cohort 7' });
+    // An admin's message to everyone reaches the others and passes them by.
+    await create(admin, { send_immediately: true });
+    expect((await inbox(ada)).total).toBe(0);
+    expect((await inbox(bola)).total).toBe(1);
+    for (const [draft, sender] of [
+      [byCohort, admin],
+      [fromTutor, tutor],
+    ] as const) {
+      const res = await api()
+        .post(`/api/v1/notifications/${draft.notification_id}/send`)
+        .set(as(sender))
+        .expect(400);
+      expect(res.body.code).toBe('NO_RECIPIENTS');
+    }
+    expect((await inbox(ada)).total).toBe(0);
+    const named = await create(admin, { target_user_ids: [ada.id], send_immediately: true });
+    expect(named.total_recipients).toBe(1);
+  });
+
   it('keeps a tutor to their own students and their own notifications', async () => {
     const fromAdmin = await create(admin);
     const fromTutor = await create(tutor, { target_user_ids: [ada.id, bola.id, admin.id] });
@@ -238,6 +264,85 @@ describe('Notifications', () => {
     await api().get('/api/v1/notifications').set(as(ada)).expect(403);
     await api().post('/api/v1/notifications').set(as(ada)).send(body()).expect(403);
     await api().get('/api/v1/notifications/me').expect(401);
+  });
+
+  it('says how many people a draft will reach, by the same audience the send uses', async () => {
+    const count = async (id: string, user: TestUser) =>
+      (await api().get(`/api/v1/notifications/${id}/recipients/count`).set(as(user)).expect(200))
+        .body.data as { notification_id: string; status: string; recipients: number };
+    const send = async (id: string, user: TestUser) =>
+      (await api().post(`/api/v1/notifications/${id}/send`).set(as(user)).expect(200)).body.data
+        .total_recipients as number;
+
+    // Everyone active but the caller: the tutor, Ada and Bola.
+    const everyone = await create(admin);
+    expect(await count(everyone.notification_id, admin)).toEqual({
+      notification_id: everyone.notification_id,
+      status: 'draft',
+      recipients: 3,
+    });
+    // The preview follows the audience as it changes, and the send matches the last preview.
+    await ctx.prisma.user.update({ where: { id: bola.id }, data: { status: UserStatus.INACTIVE } });
+    expect((await count(everyone.notification_id, admin)).recipients).toBe(2);
+    expect(await send(everyone.notification_id, admin)).toBe(2);
+    // Once sent, it reports what it reached, whoever has joined or left since.
+    await ctx.prisma.user.update({ where: { id: bola.id }, data: { status: UserStatus.ACTIVE } });
+    expect(await count(everyone.notification_id, admin)).toMatchObject({
+      status: 'sent',
+      recipients: 2,
+    });
+
+    const byCohort = await create(admin, { cohort: 'Cohort 7' });
+    expect((await count(byCohort.notification_id, admin)).recipients).toBe(1);
+    const named = await create(admin, { target_user_ids: [bola.id, bola.id, admin.id] });
+    expect((await count(named.notification_id, admin)).recipients).toBe(1);
+    // Nobody: the preview says 0 where the send would refuse.
+    const nobody = await create(admin, { target_user_ids: [admin.id] });
+    expect((await count(nobody.notification_id, admin)).recipients).toBe(0);
+
+    // A tutor only reaches students on their tracks, and the preview says so before the send.
+    const fromTutor = await create(tutor, { target_user_ids: [ada.id, bola.id, admin.id] });
+    expect((await count(fromTutor.notification_id, tutor)).recipients).toBe(1);
+    expect(await send(fromTutor.notification_id, tutor)).toBe(1);
+    // An admin previewing the tutor's other draft counts as the admin would send it.
+    const tutorToAll = await create(tutor);
+    expect((await count(tutorToAll.notification_id, tutor)).recipients).toBe(1);
+    expect((await count(tutorToAll.notification_id, admin)).recipients).toBe(3);
+
+    // Nothing is written by looking.
+    expect(
+      await ctx.prisma.notificationRecipient.count({
+        where: { notificationId: { in: [byCohort.notification_id, named.notification_id] } },
+      }),
+    ).toBe(0);
+    const path = `/api/v1/notifications/${byCohort.notification_id}/recipients/count`;
+    await api().get(path).set(as(tutor)).expect(404);
+    await api().get(path).set(as(ada)).expect(403);
+    await api().get(path).expect(401);
+  });
+
+  it('pages with limit as well as page_size', async () => {
+    for (const title of ['One', 'Two', 'Three']) {
+      await create(admin, { title, send_immediately: true });
+    }
+    const list = (query: string) => api().get(`/api/v1/notifications${query}`).set(as(admin));
+
+    const byLimit = await list('?page=2&limit=2').expect(200);
+    expect(byLimit.body.data).toMatchObject({ total: 3, page: 2, page_size: 2, total_pages: 2 });
+    expect(byLimit.body.data.notifications).toHaveLength(1);
+    const bySize = await list('?page=2&page_size=2').expect(200);
+    expect(bySize.body.data.notifications).toEqual(byLimit.body.data.notifications);
+    // page_size wins when both are sent; neither keeps the default.
+    expect((await list('?limit=1&page_size=3').expect(200)).body.data.page_size).toBe(3);
+    expect((await list('').expect(200)).body.data.page_size).toBe(20);
+    await list('?limit=0').expect(400);
+    await list('?limit=101').expect(400);
+    await list('?limit=lots').expect(400);
+    await list('?size=5').expect(400);
+
+    const mine = await inbox(ada, '?limit=2');
+    expect(mine.notifications).toHaveLength(2);
+    expect(mine.total).toBe(3);
   });
 
   it('rejects unsafe links and markup', async () => {
@@ -278,22 +383,25 @@ describe('Notifications', () => {
       .set(as(ada))
       .expect(200);
     expect(defaults.body.data).toEqual({
-      email_notifications: true,
-      sms_notifications: false,
-      push_notifications: true,
-      weekly_reports: true,
+      email_enabled: true,
+      update_emails: true,
+      reminder_emails: true,
+      result_emails: true,
+      inbox_copy_emails: false,
     });
     const next = {
-      email_notifications: false,
-      sms_notifications: false,
-      push_notifications: false,
-      weekly_reports: true,
+      email_enabled: false,
+      update_emails: false,
+      reminder_emails: false,
+      result_emails: true,
+      inbox_copy_emails: false,
     };
-    await api()
+    const put = await api()
       .put(`/api/v1/notifications/preferences?user_id=${ada.id}`)
       .set(as(ada))
       .send(next)
       .expect(200);
+    expect(put.body.data).toEqual(next);
     const saved = await api().get('/api/v1/notifications/preferences').set(as(ada)).expect(200);
     expect(saved.body.data).toEqual(next);
 
@@ -314,16 +422,107 @@ describe('Notifications', () => {
     await api()
       .put('/api/v1/notifications/preferences')
       .set(as(ada))
-      .send({ email_notifications: 'yes' })
+      .send({ ...next, email_enabled: 'yes' })
       .expect(400);
+    // It is a replacement: every switch has to be there.
+    for (const missing of Object.keys(next)) {
+      const res = await api()
+        .put('/api/v1/notifications/preferences')
+        .set(as(ada))
+        .send({ ...next, [missing]: undefined })
+        .expect(400);
+      expect(JSON.stringify(res.body)).toContain(missing);
+    }
+    await api()
+      .put('/api/v1/notifications/preferences')
+      .set(as(ada))
+      .send({ ...next, sms_alerts: true })
+      .expect(400);
+  });
+
+  describe('the names the switches used to have', () => {
+    const put = (user: TestUser, body: Record<string, unknown>) =>
+      api().put('/api/v1/notifications/preferences').set(as(user)).send(body);
+    const OLD = {
+      email_notifications: true,
+      sms_notifications: true,
+      push_notifications: false,
+      weekly_reports: false,
+    };
+
+    it('are accepted on input, and answered in the current names only', async () => {
+      const res = await put(ada, OLD).expect(200);
+      expect(res.body.data).toEqual({
+        email_enabled: true,
+        update_emails: true,
+        reminder_emails: false,
+        result_emails: false,
+        inbox_copy_emails: true,
+      });
+      const saved = await api().get('/api/v1/notifications/preferences').set(as(ada)).expect(200);
+      expect(saved.body.data).toEqual(res.body.data);
+      expect(
+        await ctx.prisma.notificationPreference.findUnique({ where: { userId: ada.id } }),
+      ).toMatchObject({
+        emailEnabled: true,
+        updateEmails: true,
+        reminderEmails: false,
+        resultEmails: false,
+        inboxCopyEmails: true,
+      });
+    });
+
+    it('leave the switch they never had as it is stored', async () => {
+      await put(ada, {
+        email_enabled: true,
+        update_emails: false,
+        reminder_emails: true,
+        result_emails: true,
+        inbox_copy_emails: false,
+      }).expect(200);
+      // A portal from before the rename saves: it cannot know about `update_emails`.
+      const res = await put(ada, { ...OLD, email_notifications: false }).expect(200);
+      expect(res.body.data).toEqual({
+        email_enabled: false,
+        update_emails: false,
+        reminder_emails: false,
+        result_emails: false,
+        inbox_copy_emails: true,
+      });
+    });
+
+    it('give way to the current name when both are sent, and may be mixed', async () => {
+      const res = await put(ada, {
+        email_enabled: true,
+        email_notifications: false,
+        update_emails: true,
+        push_notifications: true,
+        result_emails: false,
+        sms_notifications: false,
+      }).expect(200);
+      expect(res.body.data).toEqual({
+        email_enabled: true,
+        update_emails: true,
+        reminder_emails: true,
+        result_emails: false,
+        inbox_copy_emails: false,
+      });
+    });
+
+    it('are held to the same rules: all four, and booleans', async () => {
+      const res = await put(ada, { ...OLD, weekly_reports: undefined }).expect(400);
+      expect(JSON.stringify(res.body)).toContain('result_emails');
+      await put(ada, { ...OLD, push_notifications: 'no' }).expect(400);
+    });
   });
 
   describe('what the preferences decide', () => {
     const ALL_ON = {
-      email_notifications: true,
-      sms_notifications: true,
-      push_notifications: true,
-      weekly_reports: true,
+      email_enabled: true,
+      update_emails: true,
+      reminder_emails: true,
+      result_emails: true,
+      inbox_copy_emails: true,
     };
     const prefer = (user: TestUser, changes: Partial<typeof ALL_ON>) =>
       api()
@@ -360,13 +559,24 @@ describe('Notifications', () => {
     });
 
     it('lets each switch stop its own emails and no others', async () => {
-      await prefer(ada, { push_notifications: false });
+      await prefer(ada, { update_emails: false });
+      expect(await emailed(ada.id)).toEqual(
+        without(
+          'session.scheduled',
+          'session.rescheduled',
+          'session.cancelled',
+          'assessment.assigned',
+          'assessment.expired',
+        ),
+      );
+
+      await prefer(ada, { reminder_emails: false });
       expect(await emailed(ada.id)).toEqual(without('session.reminder', 'assessment.reminder'));
 
-      await prefer(ada, { weekly_reports: false });
+      await prefer(ada, { result_emails: false });
       expect(await emailed(ada.id)).toEqual(without('assessment.graded'));
 
-      await prefer(ada, { sms_notifications: false });
+      await prefer(ada, { inbox_copy_emails: false });
       expect(await emailed(ada.id)).toEqual(without('notification.copy'));
 
       await prefer(ada, {});
@@ -376,13 +586,14 @@ describe('Notifications', () => {
     });
 
     it('never switches transactional mail off, and the email switch stops all the rest', async () => {
-      await prefer(ada, { email_notifications: false });
+      await prefer(ada, { email_enabled: false });
       expect(await emailed(ada.id)).toEqual(TRANSACTIONAL);
       await prefer(ada, {
-        email_notifications: false,
-        sms_notifications: false,
-        push_notifications: false,
-        weekly_reports: false,
+        email_enabled: false,
+        update_emails: false,
+        reminder_emails: false,
+        result_emails: false,
+        inbox_copy_emails: false,
       });
       expect(await emailed(ada.id)).toEqual(TRANSACTIONAL);
       // The inbox has no switch.
@@ -390,7 +601,7 @@ describe('Notifications', () => {
     });
 
     it('answers for many people at once, keeping their order', async () => {
-      await prefer(ada, { push_notifications: false });
+      await prefer(ada, { reminder_emails: false });
       const people = [
         { userId: ada.id, tag: 'ada' },
         { userId: null, tag: 'guest' },
@@ -415,10 +626,11 @@ describe('Notifications', () => {
         .put('/api/v1/notifications/preferences')
         .set(as(user))
         .send({
-          email_notifications: true,
-          sms_notifications: true,
-          push_notifications: true,
-          weekly_reports: true,
+          email_enabled: true,
+          update_emails: true,
+          reminder_emails: true,
+          result_emails: true,
+          inbox_copy_emails: true,
           ...changes,
         })
         .expect(200);
@@ -459,7 +671,7 @@ describe('Notifications', () => {
 
     it('are sent with "send immediately" too, and stop with the email switch', async () => {
       await wants(ada);
-      await wants(bola, { email_notifications: false });
+      await wants(bola, { email_enabled: false });
       await create(admin, { send_immediately: true, message: 'Line one\n<b>Line two</b>' });
       const [copy] = await copiesTo(ada);
       // Stored as plain text (markup is stripped on the way in), line breaks kept.

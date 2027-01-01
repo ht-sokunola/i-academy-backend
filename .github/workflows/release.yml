@@ -1,0 +1,281 @@
+name: Release
+
+# DRAFT, SWITCHED OFF. The target (ECR, then Dokploy) is copied from how the portal ships the old
+# API and the owner has not confirmed it yet.
+#
+# It cannot run by accident: nothing but a person pressing "Run workflow" starts it, and the first
+# job fails unless the repository variable RELEASE_ENABLED is `true`. Names of every variable and
+# secret it reads are in README.md, "Deploying".
+#
+# Order: CI checks -> build, scan, push (nothing serves yet) -> approval -> migrate -> move the
+# environment's tag -> tell Dokploy -> check health.
+#
+# WHAT A DOKPLOY WEBHOOK CANNOT GUARANTEE
+# - It answers when a deployment is queued, not when it has finished or worked. A green run means
+#   "asked for, and the API is healthy", not "the new version is serving".
+# - It carries no version. Dokploy redeploys whatever tag the application is set to, so each
+#   environment has a moving tag (`staging`, `production`) that this workflow points at the commit.
+# - It knows nothing about migrations. They come first only because they run here and a failure
+#   stops the job. Someone pressing "Deploy" in Dokploy skips that.
+# - It does not order the API and the worker. For a short time old and new run side by side on the
+#   migrated schema, so a migration must suit the version already serving.
+# - The health check cannot tell the old version from the new one (/health/* reports no version),
+#   and the worker has no HTTP address to check. Look at both in Dokploy after a release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to release the commit at the tip of main
+        type: choice
+        options: [staging, production]
+        default: staging
+        required: true
+
+permissions:
+  contents: read
+
+# One release at a time per environment; a second waits and never cuts a migration short.
+concurrency:
+  group: release-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  IMAGE: ${{ vars.ECR_REGISTRY }}/${{ vars.ECR_REPOSITORY }}
+
+jobs:
+  preflight:
+    name: Switched on and configured
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the switch, the branch and the repository variables
+        env:
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AWS_BUILD_ROLE_ARN: ${{ vars.AWS_BUILD_ROLE_ARN }}
+        run: |
+          if [ "$RELEASE_ENABLED" != "true" ]; then
+            echo "::error::Releases are switched off. Set the repository variable RELEASE_ENABLED to true once the target is confirmed."
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Releases run from main only, not $GITHUB_REF."
+            exit 1
+          fi
+          missing=""
+          for name in AWS_REGION ECR_REGISTRY ECR_REPOSITORY AWS_BUILD_ROLE_ARN; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository variables:$missing"
+            exit 1
+          fi
+
+  # The very jobs a pull request runs, called rather than copied.
+  checks:
+    name: CI checks
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  # No environment here on purpose: pushing an image under its commit changes nothing that serves,
+  # and it lets one approval cover the part that does.
+  build:
+    name: Build, scan and push
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # OIDC: short-lived AWS credentials, no stored keys
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Assume the AWS role that may push
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_BUILD_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Log in to ECR
+        env:
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+      # Releasing a commit to production after staging ships the same images, not a second build.
+      - name: Look for images already built from this commit
+        id: existing
+        env:
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+        run: |
+          look_for() {
+            if out=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$2" 2>&1); then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+              docker pull "$IMAGE:$2"
+            elif grep -q ImageNotFoundException <<< "$out"; then
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$out"
+              exit 1
+            fi
+          }
+          look_for runtime "$GITHUB_SHA"
+          look_for migrate "migrate-$GITHUB_SHA"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # No build cache: a fresh `apk upgrade` is what gets the scan past fixes already published.
+      - name: Build the runtime image (API and worker)
+        if: steps.existing.outputs.runtime == 'false'
+        uses: docker/build-push-action@601a80b39c9405e50806ae38af30926f9d957c47 # v6.19.2
+        with:
+          context: .
+          target: runtime
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+      - name: Build the migrate image
+        if: steps.existing.outputs.migrate == 'false'
+        uses: docker/build-push-action@601a80b39c9405e50806ae38af30926f9d957c47 # v6.19.2
+        with:
+          context: .
+          target: migrate
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}:migrate-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+
+      # Also for images that were already there: new findings are published every day.
+      - name: Scan both images (no fixable HIGH/CRITICAL)
+        run: |
+          for tag in "$GITHUB_SHA" "migrate-$GITHUB_SHA"; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.67.2 \
+              image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$IMAGE:$tag"
+          done
+
+      - name: Push the runtime image
+        if: steps.existing.outputs.runtime == 'false'
+        run: docker push "$IMAGE:$GITHUB_SHA"
+      - name: Push the migrate image
+        if: steps.existing.outputs.migrate == 'false'
+        run: docker push "$IMAGE:migrate-$GITHUB_SHA"
+
+  # One job, so one approval and a strict order: a failed step stops every step after it.
+  release:
+    name: Migrate and deploy to ${{ inputs.environment }}
+    needs: build
+    # Must be able to reach the database. A GitHub-hosted runner cannot reach a private one: set
+    # the REPOSITORY variable RELEASE_RUNNER to the label of a self-hosted runner that can (it needs
+    # Docker, the AWS CLI and curl). An environment's variables are read too late for `runs-on`.
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    # Required reviewers on this GitHub environment hold the job until someone approves it.
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+    env:
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - name: Check this environment's variables and secrets
+        env:
+          AWS_RELEASE_ROLE_ARN: ${{ vars.AWS_RELEASE_ROLE_ARN }}
+          API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+          MIGRATE_DATABASE_URL: ${{ secrets.MIGRATE_DATABASE_URL }}
+          DOKPLOY_API_WEBHOOK_URL: ${{ secrets.DOKPLOY_API_WEBHOOK_URL }}
+          DOKPLOY_WORKER_WEBHOOK_URL: ${{ secrets.DOKPLOY_WORKER_WEBHOOK_URL }}
+        run: |
+          missing=""
+          for name in AWS_RELEASE_ROLE_ARN API_HEALTH_URL MIGRATE_DATABASE_URL \
+            DOKPLOY_API_WEBHOOK_URL DOKPLOY_WORKER_WEBHOOK_URL; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing for $TARGET (nothing was changed):$missing"
+            exit 1
+          fi
+
+      - name: Assume the AWS role that may pull and move the environment's tag
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_RELEASE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Log in to ECR
+        env:
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+      - name: Pull both images
+        run: |
+          docker pull "$IMAGE:$GITHUB_SHA"
+          docker pull "$IMAGE:migrate-$GITHUB_SHA"
+
+      # The exit code is the gate: if this fails, nothing below runs and the old version keeps
+      # serving. The address is passed by name, so it is not in the command line or the log.
+      - name: Apply database migrations
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATE_DATABASE_URL }}
+          # Optional: the Docker network the database is on, when Dokploy hosts it.
+          MIGRATE_DOCKER_NETWORK: ${{ vars.MIGRATE_DOCKER_NETWORK }}
+        run: |
+          docker run --rm --network "${MIGRATE_DOCKER_NETWORK:-bridge}" --env DATABASE_URL \
+            "$IMAGE:migrate-$GITHUB_SHA"
+
+      - name: Point the environment's tag at this commit
+        run: |
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:$TARGET"
+          docker push "$IMAGE:$TARGET"
+
+      - name: Ask Dokploy to deploy the worker and the API
+        env:
+          DOKPLOY_WORKER_WEBHOOK_URL: ${{ secrets.DOKPLOY_WORKER_WEBHOOK_URL }}
+          DOKPLOY_API_WEBHOOK_URL: ${{ secrets.DOKPLOY_API_WEBHOOK_URL }}
+        run: |
+          # `curl --fail` lets a 3xx through as success, so the status is checked here.
+          deploy() {
+            status=$(curl --silent --show-error --max-time 30 --output /dev/null \
+              --write-out '%{http_code}' --request POST "$2") || status="no answer"
+            case "$status" in
+              2??) echo "Dokploy accepted the $1 deployment (HTTP $status)." ;;
+              *)
+                echo "::error::Dokploy did not accept the $1 deployment: $status. Migrations are applied and the $TARGET tag has moved; deploy the $1 from Dokploy or run this again."
+                return 1
+                ;;
+            esac
+          }
+          # Try both before failing, so one bad address does not leave the other on the old version.
+          failed=0
+          deploy worker "$DOKPLOY_WORKER_WEBHOOK_URL" || failed=1
+          deploy API "$DOKPLOY_API_WEBHOOK_URL" || failed=1
+          exit "$failed"
+
+      # Ten good answers in a row, after a pause for the swap to begin. This shows that the API is
+      # up with its database and Redis, NOT which version answered: see the note at the top.
+      - name: Check the API is healthy
+        env:
+          API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+        run: |
+          sleep 30
+          good=0
+          for _ in $(seq 1 60); do
+            status=$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "$API_HEALTH_URL") || true
+            if [ "$status" = "200" ]; then good=$((good + 1)); else good=0; echo "Not ready: HTTP $status"; fi
+            if [ "$good" -ge 10 ]; then
+              {
+                echo "### Asked Dokploy to deploy \`$GITHUB_SHA\` to $TARGET"
+                echo "Migrations are applied and the API is healthy. In Dokploy, confirm that the API and the worker both run this commit: this check cannot."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The API was not healthy for ten checks in a row. See README.md, Deploying, Rollback."
+          exit 1
+
+      - name: Forget the registry login
+        if: always()
+        env:
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+        run: docker logout "$ECR_REGISTRY"

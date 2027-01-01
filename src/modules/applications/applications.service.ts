@@ -5,6 +5,7 @@ import { isEmail } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
 import { pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
@@ -17,6 +18,8 @@ import { ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
 import { ApplicationStatus, Role, StudentStatus, UserStatus } from '../../generated/prisma/enums';
 import { DistributionsService } from '../assessments/distributions.service';
+import { applicationsCloseAt } from '../cohorts/cohort-dates';
+import { NO_PASSWORD } from '../identity/password-hasher.service';
 import { UserAccountRepository } from '../identity/user-account.repository';
 import { ApplicationMailer } from './application-mailer.service';
 import {
@@ -31,6 +34,7 @@ import type {
   BulkReviewDocumentsDto,
   BulkUpdateApplicationStatusDto,
   CreateApplicationDto,
+  ExportApplicationsQueryDto,
   ListApplicationsQueryDto,
   ResponseItemDto,
   ReviewDocumentDto,
@@ -38,8 +42,12 @@ import type {
   UploadFileDto,
 } from './applications.dto';
 import { documentFileName } from './document-names';
+import { checkEnrolment } from './onboarding-documents';
 
 /** Which status may follow which. Anything else is refused, so an application cannot skip a stage. */
+/** The most rows one export returns. Beyond it the caller is told to narrow the filters. */
+export const APPLICATION_EXPORT_LIMIT = 5000;
+
 export const ALLOWED_STATUS_CHANGES: Record<ApplicationStatus, ApplicationStatus[]> = {
   PENDING: [ApplicationStatus.REVIEWING, ApplicationStatus.REJECTED],
   REVIEWING: [
@@ -62,6 +70,9 @@ export const ALLOWED_STATUS_CHANGES: Record<ApplicationStatus, ApplicationStatus
   REJECTED: [ApplicationStatus.REVIEWING],
 };
 
+/** "ASSESSMENT_SCHEDULED" as an admin reads it. */
+const inWords = (status: ApplicationStatus) => status.toLowerCase().replace(/_/g, ' ');
+
 /** Statuses that count as "an offer was made" in the offer email's tally. */
 const OFFERED: ApplicationStatus[] = [
   ApplicationStatus.APPROVED,
@@ -69,11 +80,16 @@ const OFFERED: ApplicationStatus[] = [
   ApplicationStatus.ADMISSION_ACCEPTED,
 ];
 
-/** A student still being onboarded: the only ones a document review may move. */
+/**
+ * A student still being onboarded: the only ones a document review may move. One whose
+ * documents were accepted is included until they are enrolled, so a second look that rejects
+ * a document still sends it back.
+ */
 const ONBOARDING: StudentStatus[] = [
   StudentStatus.ONBOARDING,
   StudentStatus.ONBOARDING_SUBMITTED,
   StudentStatus.ONBOARDING_REJECTED,
+  StudentStatus.ONBOARDING_ACCEPTED,
 ];
 
 const MAX_DOCUMENTS = 30;
@@ -99,6 +115,14 @@ export function personalInfoFrom(responses: ResponseItemDto[]) {
   return info;
 }
 
+type Sort = NonNullable<ListApplicationsQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.ApplicationOrderByWithRelationInput> = {
+  name: (firstName) => ({ firstName }),
+  track: (name) => ({ track: { name } }),
+  status: (status) => ({ status }),
+  submittedAt: (submittedAt) => ({ submittedAt }),
+};
+
 @Injectable()
 export class ApplicationsService extends PrismaRepository {
   constructor(
@@ -115,8 +139,9 @@ export class ApplicationsService extends PrismaRepository {
 
   // ── Reading ────────────────────────────────────────────────────────────────
 
-  async list(query: ListApplicationsQueryDto) {
-    const where: Prisma.ApplicationWhereInput = {
+  /** The list's filters. The export uses them too, so the two can never disagree. */
+  private matching(query: ExportApplicationsQueryDto): Prisma.ApplicationWhereInput {
+    return {
       ...(query.status ? { status: query.status } : {}),
       ...(query.cohortId ? { cohortId: query.cohortId } : {}),
       ...(query.trackId ? { trackId: query.trackId } : {}),
@@ -131,6 +156,58 @@ export class ApplicationsService extends PrismaRepository {
           }
         : {}),
     };
+  }
+
+  /**
+   * Every application matching the list's filters, as flat rows for a spreadsheet. At most
+   * `APPLICATION_EXPORT_LIMIT` rows, newest first; `truncated` says when there were more, so
+   * the caller can tell the person to narrow the filters. Answers and documents are left out.
+   */
+  async export(query: ExportApplicationsQueryDto) {
+    const where = this.matching(query);
+    const [rows, total] = await Promise.all([
+      this.db.application.findMany({
+        where,
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          applicantEmail: true,
+          phone: true,
+          status: true,
+          submittedAt: true,
+          reviewedAt: true,
+          cohort: { select: { name: true } },
+          track: { select: { name: true } },
+          applicationForm: { select: { name: true } },
+        },
+        orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
+        take: APPLICATION_EXPORT_LIMIT,
+      }),
+      this.db.application.count({ where }),
+    ]);
+    return {
+      applications: rows.map((row) => ({
+        id: row.id,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        email: row.applicantEmail,
+        phone: row.phone,
+        status: row.status,
+        cohort: row.cohort?.name ?? null,
+        track: row.track?.name ?? null,
+        applicationForm: row.applicationForm?.name ?? null,
+        submittedAt: row.submittedAt.toISOString(),
+        reviewedAt: row.reviewedAt?.toISOString() ?? null,
+      })),
+      total,
+      limit: APPLICATION_EXPORT_LIMIT,
+      truncated: total > rows.length,
+    };
+  }
+
+  async list(query: ListApplicationsQueryDto) {
+    const where = this.matching(query);
     // Counts cover the whole cohort, track and form, so the tiles do not move with the page,
     // the search or the status filter.
     const scope: Prisma.ApplicationWhereInput = {
@@ -142,7 +219,10 @@ export class ApplicationsService extends PrismaRepository {
       this.db.application.findMany({
         where,
         include: applicationInclude,
-        orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.ApplicationOrderByWithRelationInput>(query, SORT, [
+          { submittedAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),
@@ -226,7 +306,7 @@ export class ApplicationsService extends PrismaRepository {
     if (cohort.applicationStartAt && now < cohort.applicationStartAt) {
       throw closed('Applications for this cohort have not opened yet.');
     }
-    if (cohort.applicationEndAt && now > cohort.applicationEndAt) {
+    if (cohort.applicationEndAt && now >= applicationsCloseAt(cohort.applicationEndAt)) {
       throw closed('Applications for this cohort have closed.');
     }
     if (cohort.applicationFormId && cohort.applicationFormId !== input.applicationFormId) {
@@ -315,8 +395,8 @@ export class ApplicationsService extends PrismaRepository {
     if (existing) return existing.id;
     const created = await this.users.create({
       email,
-      // No password yet: the applicant chooses one through "forgot password".
-      passwordHash: '!no-password',
+      // No password yet: the welcome email, on enrolment, carries the link to choose one.
+      passwordHash: NO_PASSWORD,
       role: Role.STUDENT,
       status: UserStatus.PENDING,
     });
@@ -421,8 +501,8 @@ export class ApplicationsService extends PrismaRepository {
       throw DomainError.conflict(
         ErrorCode.INVALID_STATUS_CHANGE,
         allowed.length
-          ? `An application that is ${application.status} can only become ${allowed.join(' or ')}.`
-          : `An application that is ${application.status} cannot be changed.`,
+          ? `An application that is ${inWords(application.status)} can only become ${allowed.map(inWords).join(' or ')}.`
+          : `An application that is ${inWords(application.status)} cannot be changed.`,
         'status',
       );
     }
@@ -579,9 +659,14 @@ export class ApplicationsService extends PrismaRepository {
   }
 
   /**
-   * Once every onboarding document has a decision, the student moves on: enrolled when all are
-   * approved, sent back (with an email listing what to replace) when any is rejected. Files an
-   * admin attached carry no review status and are not counted.
+   * Once every onboarding document has a decision, the student moves on: to "documents
+   * accepted" (`ONBOARDING_ACCEPTED`, shown as Verified) when every required one is approved, or back to the
+   * applicant (with an email listing what to replace) when any is rejected. Reviewing one
+   * document or many goes through here, so both end in the same place.
+   *
+   * It never enrols. Enrolling is the admin's next step on the student (decision 41), and is
+   * what sends the welcome email and lets the student sign in. Files an admin attached carry no
+   * review status and are not counted.
    */
   private async settleOnboarding(application: ApplicationRow, now: Date): Promise<string[]> {
     const documents = application.documents.filter((doc) => doc.reviewStatus !== null);
@@ -589,24 +674,21 @@ export class ApplicationsService extends PrismaRepository {
       (doc) => doc.reviewStatus === 'approved' || doc.reviewStatus === 'rejected',
     );
     if (!documents.length || !decided) return [];
+    const rejected = documents.filter((doc) => doc.reviewStatus === 'rejected');
+    // All approved so far, but a required document never arrived: not verified yet.
+    if (!rejected.length && !checkEnrolment(documents, application.track?.name).ready) return [];
     const metadata = metadataOf(application);
     if (typeof metadata.studentId !== 'string') return [];
-    const rejected = documents.filter((doc) => doc.reviewStatus === 'rejected');
 
     const moved = await this.db.student.updateMany({
       where: { id: metadata.studentId, status: { in: ONBOARDING } },
       data: {
-        status: rejected.length ? StudentStatus.ONBOARDING_REJECTED : StudentStatus.ENROLLED,
+        status: rejected.length
+          ? StudentStatus.ONBOARDING_REJECTED
+          : StudentStatus.ONBOARDING_ACCEPTED,
       },
     });
     if (moved.count !== 1) return [];
-    if (!rejected.length && typeof metadata.userId === 'string') {
-      // An enrolled student must be able to sign in, even if they were never marked approved.
-      await this.db.user.updateMany({
-        where: { id: metadata.userId, status: UserStatus.PENDING },
-        data: { status: UserStatus.ACTIVE },
-      });
-    }
     await this.db.application.update({
       where: { id: application.id },
       data: {

@@ -104,8 +104,19 @@ export const string = (value: unknown): string => (typeof value === 'string' ? v
 const TIMEOUT_MS = 20_000;
 
 /**
- * Calls a provider and returns the parsed JSON reply (or `null` for an empty one). Reply
- * bodies never reach the error message: they can echo credentials.
+ * The provider's own reason for refusing an API call (Zoom `message`, Google and Graph
+ * `error.message`), so staff can act on it, e.g. a missing scope. Only read for calls made
+ * with an access token, never for a sign-in, whose replies can echo credentials.
+ */
+async function refusal(response: Response): Promise<string> {
+  const body = record(await response.json().catch(() => null));
+  const reason = string(body.message) || string(record(body.error).message);
+  return reason.replace(/\s+/g, ' ').slice(0, 300);
+}
+
+/**
+ * Calls a provider and returns the parsed JSON reply (or `null` for an empty one). A sign-in
+ * reply never reaches the error message: it can echo credentials.
  */
 export async function call(
   service: string,
@@ -131,8 +142,9 @@ export async function call(
     throw new MeetingProviderError(`${service} refused the saved credentials.`, true);
   }
   if (!response.ok) {
+    const reason = await refusal(response);
     throw new MeetingProviderError(
-      `${service} rejected the request (${response.status}).`,
+      `${service} rejected the request (${response.status})${reason ? `: ${reason}` : '.'}`,
       response.status < 500 && response.status !== 429,
     );
   }

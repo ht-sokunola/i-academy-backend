@@ -1,6 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { AssessmentConfig } from '../../../config';
+import { Logger } from '@nestjs/common';
+import type { AiSettings } from '../../ai-provider/ai-provider.types';
 import {
   DocumentReader,
   DocumentReadError,
@@ -32,25 +31,22 @@ interface GeminiReply {
  * https://ai.google.dev/gemini-api/docs/image-understanding (PNG, JPEG, WebP; 20 MB a request)
  * https://ai.google.dev/gemini-api/docs/structured-output (`responseFormat.text.schema`)
  */
-@Injectable()
 export class GoogleDocumentReader extends DocumentReader {
   readonly name = 'google';
   private readonly logger = new Logger(GoogleDocumentReader.name);
-  private readonly apiKey: string;
-  private readonly model: string;
 
-  constructor(config: ConfigService) {
+  constructor(
+    private readonly ai: Pick<AiSettings, 'apiKey' | 'model'>,
+    private readonly timeoutMs: number,
+  ) {
     super();
-    const { apiKey, model } = config.getOrThrow<AssessmentConfig>('assessment').ai;
-    this.apiKey = apiKey;
-    this.model = model;
   }
 
   async read(document: DocumentToRead): Promise<DocumentReading> {
     const reply = (await postToReader(
-      `${BASE_URL}/models/${encodeURIComponent(this.model)}:generateContent`,
+      `${BASE_URL}/models/${encodeURIComponent(this.ai.model)}:generateContent`,
       // The key goes in a header, never the URL, so it cannot end up in a log line.
-      { 'x-goog-api-key': this.apiKey },
+      { 'x-goog-api-key': this.ai.apiKey },
       {
         systemInstruction: { parts: [{ text: SYSTEM }] },
         contents: [
@@ -71,13 +67,14 @@ export class GoogleDocumentReader extends DocumentReader {
           responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: READING_SCHEMA } },
         },
       },
+      this.timeoutMs,
     )) as GeminiReply;
 
     const candidate = reply.candidates?.[0];
     // Counts only: the reply itself is personal data and is never logged.
     this.logger.log(
       {
-        model: reply.modelVersion ?? this.model,
+        model: reply.modelVersion ?? this.ai.model,
         finishReason: candidate?.finishReason,
         inputTokens: reply.usageMetadata?.promptTokenCount,
         outputTokens: reply.usageMetadata?.candidatesTokenCount,

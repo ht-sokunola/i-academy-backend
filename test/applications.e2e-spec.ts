@@ -15,11 +15,12 @@ import {
   createUser,
   insertUser,
   lastEmailTo,
-  PASSWORD,
+  login,
   resetState,
   TestContext,
   TestUser,
 } from './helpers/test-app';
+import { emailFaults } from './helpers/email-slots';
 
 const NOW = '2027-01-20T12:00:00+01:00';
 const NOW_ISO = new Date(NOW).toISOString();
@@ -94,10 +95,7 @@ describe('Applications', () => {
 
   /** The first step of applying: an account and a one-time link. Returns the link's token. */
   async function link(email: string): Promise<string> {
-    const res = await api()
-      .post('/api/v1/auth/register-applicant')
-      .send({ email, password: PASSWORD })
-      .expect(200);
+    const res = await api().post('/api/v1/auth/register-applicant').send({ email }).expect(200);
     return res.body.data.nonceToken as string;
   }
 
@@ -141,6 +139,26 @@ describe('Applications', () => {
         ...overrides,
       });
 
+  const REQUIRED = ['letter_of_recommendation', 'code_of_conduct', 'photo_media_consent'];
+  /** An admin sends in the required documents for the student, then approves what is waiting. */
+  async function helpWithDocuments(id: string) {
+    for (const type of REQUIRED) {
+      await api()
+        .post(url(id, '/onboarding/documents'))
+        .set(as(admin))
+        .send({ fileName: `${type}.pdf`, base64Data: PDF, metadata: { type } })
+        .expect(200);
+    }
+    const waiting = await ctx.prisma.applicationDocument.findMany({
+      where: { applicationId: id, reviewStatus: 'pending' },
+    });
+    await api()
+      .patch(url(id, '/documents/bulk-review'))
+      .set(as(admin))
+      .send({ documentIds: waiting.map((doc) => doc.id), status: 'approved' })
+      .expect(200);
+  }
+
   const contacts = [
     {
       name: 'Chidi Obi',
@@ -167,9 +185,10 @@ describe('Applications', () => {
         course_type: 'cybersecurity',
         difficulty: 'beginner',
         question_type: 'multiple_choice',
-        num_questions: 4,
+        knowledge_questions: 2,
+        aptitude_questions: 2,
+        track_id: trackId,
         candidate_level: 'beginner',
-        focus_areas: ['networks'],
         variant: 'application',
       })
       .expect(202);
@@ -367,6 +386,31 @@ describe('Applications', () => {
     });
   });
 
+  it('lets one application link store thirty files, and no more', async () => {
+    const nonceToken = await link('ada@example.com');
+    const file = {
+      fileName: 'cv.pdf',
+      contentType: 'application/pdf',
+      base64Data: PDF,
+      nonceToken,
+    };
+    const send = () => api().post('/api/v1/applications/upload-file').send(file);
+    // Twenty a minute is the route's own limit, so the counter is moved on rather than filled.
+    await send().expect(200);
+    const [key] = await ctx.redis.keys('rl:form-files:*');
+    expect(await ctx.redis.ttl(key)).toBeGreaterThan(23 * 3600);
+    await ctx.redis.set(key, '29', 'KEEPTTL');
+    // A file that is refused does not count.
+    await api()
+      .post('/api/v1/applications/upload-file')
+      .send({ ...file, contentType: 'image/png' })
+      .expect(400);
+    await send().expect(200);
+    const full = await send().expect(429);
+    expect(full.body.code).toBe('RATE_LIMITED');
+    expect(storage.files.size).toBe(2);
+  });
+
   describe('reading', () => {
     it('shows the status to anyone, the application to its owner and everything to admins', async () => {
       const application = await apply();
@@ -426,6 +470,101 @@ describe('Applications', () => {
       expect(found.body.data[0].applicantEmail).toBe('bola@example.com');
       await api().get('/api/v1/applications?search=b').set(as(admin)).expect(400);
     });
+
+    it('exports every application matching the list’s filters, for admins, and records it', async () => {
+      const ada = await apply('ada@example.com');
+      const bola = await apply('bola@example.com');
+      await setStatus(ada.id, 'REVIEWING').expect(200);
+      await ctx.prisma.auditLog.deleteMany();
+      const get = (query = '') => api().get(`/api/v1/applications/export${query}`);
+
+      const all = await get().set(as(admin)).expect(200);
+      expect(all.body.data).toMatchObject({ total: 2, limit: 5000, truncated: false });
+      expect(all.body.data.applications).toHaveLength(2);
+      const row = all.body.data.applications.find((item: { id: string }) => item.id === ada.id);
+      // Flat, and only what a spreadsheet needs: no answers, documents or notes.
+      expect(row).toEqual({
+        id: ada.id,
+        firstName: expect.any(String),
+        lastName: expect.any(String),
+        email: 'ada@example.com',
+        phone: row.phone as string | null,
+        status: 'REVIEWING',
+        cohort: 'Cohort 7',
+        track: 'Cybersecurity',
+        applicationForm: 'Apply',
+        submittedAt: expect.any(String),
+        reviewedAt: row.reviewedAt as string | null,
+      });
+
+      // The list's filters and search, without its paging.
+      const ids = (res: { body: { data: { applications: { id: string }[] } } }) =>
+        res.body.data.applications.map((item) => item.id);
+      const filtered = await get(
+        `?status=PENDING&cohortId=${cohortId}&trackId=${trackId}&applicationFormId=${formId}`,
+      )
+        .set(as(admin))
+        .expect(200);
+      expect(ids(filtered)).toEqual([bola.id]);
+      const list = await api()
+        .get(`/api/v1/applications?status=PENDING&cohortId=${cohortId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(ids(filtered)).toEqual(list.body.data.map((item: { id: string }) => item.id));
+      expect(ids(await get('?search=BOLA').set(as(admin)).expect(200))).toEqual([bola.id]);
+      expect((await get(`?trackId=${otherTrackId}`).set(as(admin)).expect(200)).body.data).toEqual({
+        applications: [],
+        total: 0,
+        limit: 5000,
+        truncated: false,
+      });
+      await get('?limit=10').set(as(admin)).expect(400);
+      await get('?search=b').set(as(admin)).expect(400);
+
+      // Admins only; a refused export hands nothing out and leaves no row.
+      const tutor = await createUser(ctx, Role.TUTOR);
+      await get().set(as(tutor)).expect(403);
+      await get().expect(401);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      const logged = await ctx.prisma.auditLog.findMany({
+        where: { path: { contains: '/applications/export' } },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(logged.map((entry) => entry.path)).toEqual([
+        '/api/v1/applications/export?rows=2&total=2&truncated=false',
+        `/api/v1/applications/export?rows=1&total=1&truncated=false&cohortId=${cohortId}&trackId=${trackId}&applicationFormId=${formId}&status=PENDING`,
+        '/api/v1/applications/export?rows=1&total=1&truncated=false&search=BOLA',
+        `/api/v1/applications/export?rows=0&total=0&truncated=false&trackId=${otherTrackId}`,
+      ]);
+      expect(logged[0]).toMatchObject({
+        userId: admin.id,
+        userRole: 'ADMIN',
+        method: 'GET',
+        statusCode: 200,
+      });
+      expect(JSON.stringify(logged)).not.toContain('ada@example.com');
+    });
+
+    it('stops an export at the limit and says there were more', async () => {
+      await ctx.prisma.application.createMany({
+        data: Array.from({ length: 5001 }, (_, index) => ({
+          applicantEmail: `bulk-${index}@example.com`,
+          firstName: 'Bulk',
+          lastName: `No${index}`,
+          cohortId,
+          trackId,
+          applicationFormId: formId,
+          submittedAt: new Date(Date.parse('2027-01-01T00:00:00Z') + index * 1000),
+        })),
+      });
+      const res = await api().get('/api/v1/applications/export').set(as(admin)).expect(200);
+      expect(res.body.data).toMatchObject({ total: 5001, limit: 5000, truncated: true });
+      expect(res.body.data.applications).toHaveLength(5000);
+      // Newest first, so the one left out is the oldest.
+      expect(res.body.data.applications[0].email).toBe('bulk-5000@example.com');
+      expect(res.body.data.applications.at(-1).email).toBe('bulk-1@example.com');
+    });
   });
 
   describe('moving through the stages', () => {
@@ -433,6 +572,9 @@ describe('Applications', () => {
       const application = await apply();
       const skip = await setStatus(application.id, 'ADMISSION_OFFERED').expect(409);
       expect(skip.body).toMatchObject({ code: 'INVALID_STATUS_CHANGE', field: 'status' });
+      expect(skip.body.message).toMatch(
+        /^An application that is [a-z ]+ can only become [a-z ]+\.$/,
+      );
 
       const reviewing = await setStatus(application.id, 'REVIEWING').expect(200);
       expect(reviewing.body.data).toMatchObject({
@@ -452,10 +594,12 @@ describe('Applications', () => {
       expect(offer).toMatchObject({ templateKey: 'accepted-application' });
       expect(offer?.payload.data).toMatchObject({
         Name: 'Ada',
-        Year: '2027',
-        TrackName: 'Cybersecurity',
-        AcceptedApplicants: '1',
+        OfferSummary: 'an offer to join Cohort 7 of our Cybersecurity Training Programme',
+        SelectionNote:
+          'You should be very proud of your achievement of being amongst the 1 participant selected for this cohort out of 1 applicant.',
+        PortalUrl: expect.stringMatching(new RegExp(`/application/portal/${application.id}$`)),
       });
+      expect(emailFaults('accepted-application', offer!.payload)).toEqual([]);
 
       const other = await apply('bola@example.com');
       await setStatus(other.id, 'REJECTED').expect(200);
@@ -650,10 +794,13 @@ describe('Applications', () => {
       const email = await lastEmailTo(ctx, 'ada@example.com');
       expect(email).toMatchObject({ templateKey: 'onboarding' });
       expect(email?.payload.data).toMatchObject({
-        CohortStartDate: '1 March 2027',
-        CohortDuration: '6',
+        // The track in the track's place (it once held the cohort's name), and real dates only.
+        ProgrammeName: 'Cybersecurity Training Programme',
+        AdmissionSummary:
+          'You have been admitted into the Cybersecurity track of Cohort 7, which runs for 6 months, from 1 March 2027 to 1 September 2027.',
         OnboardingFormUrl: expect.stringContaining(`/application/portal/${application.id}`),
       });
+      expect(emailFaults('onboarding', email!.payload)).toEqual([]);
 
       await api()
         .post(url(application.id, '/accept-admission'))
@@ -694,7 +841,7 @@ describe('Applications', () => {
   });
 
   describe('onboarding', () => {
-    it('takes PDFs and contacts from the applicant, then enrols once every document is approved', async () => {
+    it('takes PDFs and contacts from the applicant; approving every document verifies, and enrolling welcomes', async () => {
       const application = await accepted();
       const email = 'ada@example.com';
 
@@ -742,9 +889,23 @@ describe('Applications', () => {
       });
       expect(student.status).toBe(StudentStatus.ONBOARDING_SUBMITTED);
       expect(student.emergencyContacts).toHaveLength(2);
-      const complete = await lastEmailTo(ctx, email);
-      expect(complete).toMatchObject({ templateKey: 'onboarding-complete' });
-      expect(complete?.payload.data.LoginUrl).toContain('/login');
+      // Handing the form in is acknowledged. Nothing has been reviewed, so nobody is welcomed.
+      const received = await lastEmailTo(ctx, email);
+      expect(received).toMatchObject({
+        templateKey: 'onboarding-received',
+        subject: 'Onboarding Documents Received - Heirs Tech Academy',
+      });
+      expect(received?.payload.data).toMatchObject({
+        ReceivedSummary: 'your onboarding form and 2 documents',
+        ProgrammeName: 'Cybersecurity Training Programme',
+      });
+      expect(new URL(received?.payload.data.PortalUrl as string).pathname).toBe(
+        `/application/portal/${application.id}`,
+      );
+      expect(emailFaults('onboarding-received', received!.payload)).toEqual([]);
+      const welcomes = () =>
+        ctx.prisma.emailOutbox.count({ where: { templateKey: 'onboarding-complete' } });
+      expect(await welcomes()).toBe(0);
 
       // One approved, one still waiting: nothing moves yet.
       await api()
@@ -762,19 +923,253 @@ describe('Applications', () => {
         status: 'approved',
         reviewedBy: admin.id,
       });
-      expect((await ctx.prisma.student.findFirstOrThrow()).status).toBe(StudentStatus.ENROLLED);
+      // Everything sent is approved, but none of it is a required document. No status button
+      // gets past that; helping the student send them in does.
+      expect((await ctx.prisma.student.findFirstOrThrow()).status).toBe('ONBOARDING_SUBMITTED');
+      for (const status of ['ONBOARDING_ACCEPTED', 'ENROLLED']) {
+        const refused = await api()
+          .patch(`/api/v1/students/${student.id}`)
+          .set(as(admin))
+          .send({ status })
+          .expect(409);
+        expect(refused.body.code).toBe('DOCUMENTS_NOT_APPROVED');
+        expect(refused.body.message).toContain('Code of conduct form');
+      }
+      const verification = () =>
+        api()
+          .get(`/api/v1/students/${student.id}/documents/verification`)
+          .set(as(admin))
+          .expect(200);
+      expect((await verification()).body.data.enrolment).toMatchObject({
+        ready: false,
+        missing: REQUIRED.map((type) => ({ type })),
+      });
+      await helpWithDocuments(application.id);
+      expect((await verification()).body.data.enrolment).toMatchObject({
+        ready: true,
+        missing: [],
+      });
+      // Every document approved: verified, not enrolled. Enrolling is the admin's next step.
+      expect((await ctx.prisma.student.findFirstOrThrow()).status).toBe(
+        StudentStatus.ONBOARDING_ACCEPTED,
+      );
       const stored = await ctx.prisma.application.findUniqueOrThrow({
         where: { id: application.id },
       });
       expect(stored.metadata).toMatchObject({ documentsApprovedAt: new Date(NOW).toISOString() });
+      expect(await welcomes()).toBe(0);
+      expect((await lastEmailTo(ctx, email))?.templateKey).toBe('onboarding-received');
+
+      const enrol = () =>
+        api().patch(`/api/v1/students/${student.id}`).set(as(admin)).send({ status: 'ENROLLED' });
+      await enrol().expect(200);
+      expect((await ctx.prisma.student.findFirstOrThrow()).status).toBe(StudentStatus.ENROLLED);
+      const welcome = await ctx.prisma.emailOutbox.findFirstOrThrow({
+        where: { templateKey: 'onboarding-complete', toEmail: email },
+      });
+      const payload = ctx.outbox.openPayload(welcome.payloadEnc!);
+      expect(welcome.subject).toBe('Welcome to Heirs Tech Academy - You Are Enrolled');
+      // They registered with an email alone, so the welcome is where they choose a password.
+      expect(payload.data.ActionLabel).toBe('Set Your Password');
+      const setUp = new URL(payload.data.ActionUrl);
+      expect(setUp.pathname).toBe('/reset-password');
+      const chosen = 'Welcome-Aboard-2027!';
+      await api()
+        .post('/api/v1/auth/reset-password')
+        .send({ token: setUp.searchParams.get('token'), password: chosen })
+        .expect(200);
+      expect((await login(ctx, email, chosen)).status).toBe(200);
+      expect(payload.html?.EnrolmentDetails).toContain('<li>Student number: HTA/2027/000001</li>');
+      expect(payload.html?.EnrolmentDetails).toContain('<li>Track: Cybersecurity</li>');
+      expect(payload.html?.EnrolmentDetails).toContain('<li>Cohort: Cohort 7</li>');
+      expect(emailFaults('onboarding-complete', payload)).toEqual([]);
+
+      // Once only: withdrawn and enrolled again, or enrolled twice, sends nothing more.
+      await enrol().expect(200);
+      await api()
+        .patch(`/api/v1/students/${student.id}`)
+        .set(as(admin))
+        .send({ status: 'WITHDRAWN' })
+        .expect(200);
+      await enrol().expect(200);
+      expect(await welcomes()).toBe(1);
+    });
+
+    it('verifies the same way whether documents are approved one by one or together', async () => {
+      const email = 'ada@example.com';
+      const application = await accepted(email);
+      let uploaded = await upload(application.id, email, {
+        metadata: { type: REQUIRED[0] },
+      }).expect(200);
+      for (const type of REQUIRED.slice(1)) {
+        uploaded = await upload(application.id, email, { metadata: { type } }).expect(200);
+      }
+      const ids = (uploaded.body.data.documents as { id: string }[]).map((doc) => doc.id);
+      expect(ids).toHaveLength(3);
+      await api()
+        .post(url(application.id, '/onboarding'))
+        .send({ applicantEmail: email, emergencyContacts: contacts })
+        .expect(200);
+      const account = () => ctx.prisma.user.findFirstOrThrow({ where: { email } });
+      await ctx.prisma.user.update({
+        where: { id: (await account()).id },
+        data: { status: UserStatus.PENDING },
+      });
+
+      await api()
+        .patch(url(application.id, '/documents/bulk-review'))
+        .set(as(admin))
+        .send({ documentIds: ids, status: 'approved' })
+        .expect(200);
+      const student = await ctx.prisma.student.findFirstOrThrow();
+      expect(student.status).toBe(StudentStatus.ONBOARDING_ACCEPTED);
+      // Not enrolled yet, so not welcomed and not let in yet either.
+      expect(
+        await ctx.prisma.emailOutbox.count({ where: { templateKey: 'onboarding-complete' } }),
+      ).toBe(0);
+      expect((await account()).status).toBe(UserStatus.PENDING);
+
+      // A second look that rejects a document sends a verified student back.
+      await api()
+        .patch(url(application.id, `/documents/${ids[0]}/review`))
+        .set(as(admin))
+        .send({ status: 'rejected', rejectionReason: 'Wrong person' })
+        .expect(200);
+      expect((await ctx.prisma.student.findFirstOrThrow()).status).toBe('ONBOARDING_REJECTED');
+      await api()
+        .patch(url(application.id, `/documents/${ids[0]}/review`))
+        .set(as(admin))
+        .send({ status: 'approved' })
+        .expect(200);
+      expect((await ctx.prisma.student.findFirstOrThrow()).status).toBe('ONBOARDING_ACCEPTED');
+
+      await api()
+        .patch(`/api/v1/students/${student.id}`)
+        .set(as(admin))
+        .send({ status: 'ENROLLED' })
+        .expect(200);
+      expect((await account()).status).toBe(UserStatus.ACTIVE);
+      expect(
+        await ctx.prisma.emailOutbox.count({ where: { templateKey: 'onboarding-complete' } }),
+      ).toBe(1);
+    });
+
+    it('lets an admin replace a rejected document for the student, but not skip its review', async () => {
+      const application = await accepted();
+      await helpWithDocuments(application.id);
+      const student = await ctx.prisma.student.findFirstOrThrow();
+      expect(student.status).toBe('ONBOARDING_ACCEPTED');
+      const enrol = () =>
+        api().patch(`/api/v1/students/${student.id}`).set(as(admin)).send({ status: 'ENROLLED' });
+      const [first] = await ctx.prisma.applicationDocument.findMany({
+        where: { applicationId: application.id, fileName: { contains: 'code-of-conduct' } },
+      });
+      expect(first.ocrMetadata).toMatchObject({ uploadedBy: admin.id });
+      await api()
+        .patch(url(application.id, `/documents/${first.id}/review`))
+        .set(as(admin))
+        .send({ status: 'rejected', rejectionReason: 'Unsigned' })
+        .expect(200);
+      expect((await enrol().expect(409)).body.message).toContain('1 rejected');
+      // Withdrawing first is not a way round it either.
+      await api()
+        .patch(`/api/v1/students/${student.id}`)
+        .set(as(admin))
+        .send({ status: 'WITHDRAWN' })
+        .expect(200);
+      await enrol().expect(409);
+
+      const sent = await api()
+        .post(url(application.id, '/onboarding/documents'))
+        .set(as(admin))
+        .send({
+          fileName: 'signed.pdf',
+          base64Data: PDF,
+          metadata: { type: 'code_of_conduct' },
+        })
+        .expect(200);
+      const docs = sent.body.data.documents as { id: string; review: { status: string } }[];
+      expect(docs).toHaveLength(3);
+      expect(docs.map((doc) => doc.id)).not.toContain(first.id);
+      const waiting = docs.find((doc) => doc.review.status === 'pending')!;
+      expect((await enrol().expect(409)).body.message).toContain('1 waiting for review');
+      await api()
+        .patch(url(application.id, `/documents/${waiting.id}/review`))
+        .set(as(admin))
+        .send({ status: 'approved' })
+        .expect(200);
+      await enrol().expect(200);
+
+      // Only admins may do this without the applicant's email.
+      const tutor = await createUser(ctx, Role.TUTOR);
+      await api()
+        .post(url(application.id, '/onboarding/documents'))
+        .set(as(tutor))
+        .send({ fileName: 'x.pdf', base64Data: PDF, metadata: { type: 'code_of_conduct' } })
+        .expect(404);
+    });
+
+    it('keeps one waiting file per kind, however often the form is sent', async () => {
+      const email = 'ada@example.com';
+      const application = await accepted(email);
+      const kinds = ['passport', 'code-of-conduct', 'media-consent'];
+      const other = Buffer.from('%PDF-1.4 a different document').toString('base64');
+      const send = (kind: string, base64Data = PDF) =>
+        upload(application.id, email, {
+          fileName: `${kind}.pdf`,
+          base64Data,
+          metadata: { type: kind },
+        }).expect(200);
+      type Doc = { id: string; fileKey: string; review: { status: string } };
+
+      for (const kind of kinds) await send(kind);
+      const first = (await send(kinds[0])).body.data.documents as Doc[];
+      expect(first).toHaveLength(3);
+      const keys = first.map((doc) => doc.fileKey).sort();
+      expect(storage.files.size).toBe(3);
+
+      // The whole form sent again with the same files: the same three rows, nothing re-stored.
+      ctx.clock.advance(60_000);
+      for (const kind of kinds) await send(kind);
+      const again = (await send(kinds[2])).body.data.documents as Doc[];
+      expect(again.map((doc) => doc.id).sort()).toEqual(first.map((doc) => doc.id).sort());
+      expect([...storage.files.keys()].sort()).toEqual(keys);
+
+      // A different file for a kind takes the old one's place, in the table and in storage.
+      const passport = await ctx.prisma.applicationDocument.findFirstOrThrow({
+        where: { applicationId: application.id, fileName: { contains: '_passport_' } },
+      });
+      const replaced = (await send('passport', other)).body.data.documents as Doc[];
+      expect(replaced).toHaveLength(3);
+      expect(replaced.map((doc) => doc.id)).not.toContain(passport.id);
+      expect(storage.files.has(passport.fileKey)).toBe(false);
+      expect(storage.files.size).toBe(3);
+
+      // A reviewed file is history: a new upload of its kind sits beside it.
+      const current = replaced.find((doc) => !first.some((old) => old.id === doc.id))!;
+      await api()
+        .patch(url(application.id, `/documents/${current.id}/review`))
+        .set(as(admin))
+        .send({ status: 'rejected', rejectionReason: 'Expired' })
+        .expect(200);
+      const beside = (await send('passport')).body.data.documents as Doc[];
+      expect(beside).toHaveLength(4);
+      expect(beside.find((doc) => doc.id === current.id)?.review.status).toBe('rejected');
+      expect(storage.files.size).toBe(4);
+      ctx.clock.set(NOW);
     });
 
     it('sends rejected documents back, and takes the replacements', async () => {
       const application = await accepted();
       const email = 'ada@example.com';
+      const degreeFile = { fileName: 'degree.pdf', metadata: { type: 'degree-certificate' } };
+      ctx.clock.advance(-1000);
       await upload(application.id, email).expect(200);
-      const uploaded = await upload(application.id, email, { fileName: 'degree.pdf' }).expect(200);
+      ctx.clock.set(NOW);
+      const uploaded = await upload(application.id, email, degreeFile).expect(200);
+      // Newest first: the passport is ids[1] and is the one rejected below.
       const ids = (uploaded.body.data.documents as { id: string }[]).map((doc) => doc.id);
+      expect(ids).toHaveLength(2);
       await api()
         .post(url(application.id, '/onboarding'))
         .send({ applicantEmail: email, emergencyContacts: contacts })

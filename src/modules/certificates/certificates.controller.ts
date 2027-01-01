@@ -141,6 +141,10 @@ export class CertificatesController {
   @RawResponse()
   @Get(':id/pdf')
   @ApiProduces('application/pdf')
+  @ApiOkResponse({
+    description: 'The file, as an attachment named after the certificate number',
+    content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } },
+  })
   @ApiOperation({
     summary:
       'The certificate as a PDF, made on request (same people as reading it). Not for a revoked one.',

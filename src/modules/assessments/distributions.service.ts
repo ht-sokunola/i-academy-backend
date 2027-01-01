@@ -23,7 +23,12 @@ import {
   listOf,
   type UpdateDistributionDto,
 } from './assessments.dto';
+import type { AuthenticatedUser } from '../../common/types/authenticated-user';
+import { STAFF_ROLES } from '../../common/decorators/roles.decorator';
+import { assessmentScope, distributionScope, notYourTrack, seesEverything } from './access';
+import { assessmentStudents } from './eligibility';
 import { round2 } from './scoring';
+import { APPLICATION_VARIANT } from './variant';
 
 const include = {
   cohort: { select: { name: true } },
@@ -52,9 +57,12 @@ export interface EntryTest {
 }
 
 /** The variant of an assessment written as an entry test for applicants. */
-export const APPLICATION_VARIANT = 'application';
+export { APPLICATION_VARIANT };
 
 const notFound = () => DomainError.notFound('Distribution not found');
+
+const isStaff = (user: AuthenticatedUser | null): boolean =>
+  user !== null && STAFF_ROLES.includes(user.role);
 
 @Injectable()
 export class DistributionsService extends PrismaRepository {
@@ -66,17 +74,19 @@ export class DistributionsService extends PrismaRepository {
   }
 
   /**
-   * Staff see every distribution. Anyone else sees only open ones for a cohort they name, and
-   * without the progress figures: that is what an applicant's page needs to find its test.
+   * Admins see every distribution; a trainer or tutor those in their scope
+   * (`distributionScope`). Anyone else sees only open ones for a cohort they name, and without
+   * the progress figures: that is what an applicant's page needs to find its test.
    */
-  async list(query: ListDistributionsQueryDto, staff: boolean) {
+  async list(query: ListDistributionsQueryDto, viewer: AuthenticatedUser | null) {
+    const staff = isStaff(viewer);
     if (!staff && !query.cohortId) {
       throw DomainError.validation('cohortId', 'Say which cohort you are looking for.');
     }
     const where: Prisma.AssessmentDistributionWhereInput = {
       ...(query.assessmentId ? { assessmentId: query.assessmentId } : {}),
       ...(query.cohortId ? { cohortId: query.cohortId } : {}),
-      ...(staff ? {} : { status: AssessmentDistributionStatus.ACTIVE }),
+      ...(staff ? distributionScope(viewer!) : { status: AssessmentDistributionStatus.ACTIVE }),
     };
     const [rows, total] = await Promise.all([
       this.db.assessmentDistribution.findMany({
@@ -99,10 +109,34 @@ export class DistributionsService extends PrismaRepository {
     );
   }
 
-  async get(id: string, staff: boolean) {
-    const row = await this.db.assessmentDistribution.findUnique({ where: { id }, include });
+  async get(id: string, viewer: AuthenticatedUser | null) {
+    const staff = isStaff(viewer);
+    const row = await this.db.assessmentDistribution.findFirst({
+      where: { id, ...(staff ? distributionScope(viewer!) : {}) },
+      include,
+    });
     if (!row || (!staff && row.status !== AssessmentDistributionStatus.ACTIVE)) throw notFound();
     return present(row, staff ? (await this.progress([id])).get(id) : undefined);
+  }
+
+  /** As staff see it, for the answer to a change that was already allowed. */
+  private async shown(id: string) {
+    const row = await this.db.assessmentDistribution.findUniqueOrThrow({ where: { id }, include });
+    return present(row, (await this.progress([id])).get(id));
+  }
+
+  /** The distribution, if this person may change it; "not found" otherwise. */
+  private async mine<T extends Prisma.AssessmentDistributionInclude>(
+    id: string,
+    actor: AuthenticatedUser | undefined,
+    include: T,
+  ) {
+    const row = await this.db.assessmentDistribution.findFirst({
+      where: { id, ...(actor ? distributionScope(actor) : {}) },
+      include,
+    });
+    if (!row) throw notFound();
+    return row;
   }
 
   /**
@@ -146,15 +180,17 @@ export class DistributionsService extends PrismaRepository {
     };
   }
 
+  /** `actor` is absent for the entry tests the portal makes by itself. */
   @Transactional()
-  async create(input: CreateDistributionDto, userId: string | null) {
+  async create(input: CreateDistributionDto, actor?: AuthenticatedUser) {
+    const userId = actor?.id ?? null;
     const targetType = input.target_type ?? AssessmentTargetType.GROUP;
     const from = new Date(input.available_from);
     const until = new Date(input.available_until);
     assertWindow(from, until);
 
-    const assessment = await this.db.assessment.findUnique({
-      where: { id: input.assessment_id },
+    const assessment = await this.db.assessment.findFirst({
+      where: { id: input.assessment_id, ...(actor ? assessmentScope(actor) : {}) },
       select: { status: true },
     });
     if (!assessment)
@@ -174,6 +210,19 @@ export class DistributionsService extends PrismaRepository {
       throw DomainError.validation('recipients', 'Add at least one person to send this to.');
     }
     await this.assertCohortAndTrack(input.cohort_id, input.track_id);
+    // A trainer or tutor gives a cohort's assessment to a track they teach, never to the whole
+    // cohort: that would reach students who are not theirs.
+    if (actor && !seesEverything(actor)) {
+      if (targetType === AssessmentTargetType.GROUP && !input.track_id) {
+        throw notYourTrack('track_id');
+      }
+      if (input.track_id) {
+        const teaches = await this.db.trackTutor.count({
+          where: { trackId: input.track_id, tutor: { userId: actor.id } },
+        });
+        if (!teaches) throw notYourTrack('track_id');
+      }
+    }
 
     const id = newId();
     const now = this.clock.now();
@@ -219,19 +268,19 @@ export class DistributionsService extends PrismaRepository {
         skipDuplicates: true,
       });
     }
-    return this.get(id, true);
+    return this.shown(id);
   }
 
   @Transactional()
-  async update(id: string, input: UpdateDistributionDto) {
-    const current = await this.db.assessmentDistribution.findUnique({ where: { id } });
-    if (!current) throw notFound();
+  async update(id: string, input: UpdateDistributionDto, actor?: AuthenticatedUser) {
+    const current = await this.mine(id, actor, {});
     if (current.status === AssessmentDistributionStatus.CLOSED) {
       throw DomainError.conflict(ErrorCode.CONFLICT, 'A closed distribution cannot be changed.');
     }
     const from = input.available_from ? new Date(input.available_from) : current.availableFrom;
     const until = input.available_until ? new Date(input.available_until) : current.availableUntil;
     if (from && until) assertWindow(from, until);
+    await this.assertFairToTakers(current, input, until);
 
     await this.db.assessmentDistribution.update({
       where: { id },
@@ -248,20 +297,51 @@ export class DistributionsService extends PrismaRepository {
         shuffleOptions: input.shuffle_options,
       },
     });
-    return this.get(id, true);
+    return this.shown(id);
+  }
+
+  /** Once anyone has started, everyone else sits the same test, under the same rules, for as long. */
+  private async assertFairToTakers(
+    current: {
+      id: string;
+      timeLimitMinutes: number | null;
+      passingScore: number;
+      isProctored: boolean;
+      maxAttempts: number;
+      availableUntil: Date | null;
+    },
+    input: UpdateDistributionDto,
+    until: Date | null,
+  ): Promise<void> {
+    const differs = <T>(next: T | undefined, now: T) => next !== undefined && next !== now;
+    const field = differs(input.time_limit_minutes, current.timeLimitMinutes)
+      ? 'time_limit_minutes'
+      : differs(input.passing_score, current.passingScore)
+        ? 'passing_score'
+        : differs(input.is_proctored, current.isProctored)
+          ? 'is_proctored'
+          : (input.max_attempts ?? current.maxAttempts) < current.maxAttempts
+            ? 'max_attempts'
+            : until && (!current.availableUntil || until < current.availableUntil)
+              ? 'available_until'
+              : null;
+    if (!field) return;
+    if (await this.db.assessmentSession.count({ where: { distributionId: current.id } })) {
+      throw DomainError.conflict(
+        ErrorCode.CONFLICT,
+        'People have already started this test. Its time limit, pass mark and proctoring are fixed, and it can’t close earlier or allow fewer attempts.',
+        field,
+      );
+    }
   }
 
   /**
-   * Opens the distribution and, for a cohort, assigns its students. Applicants are not assigned
+   * Opens the distribution and, for a cohort, assigns its enrolled students. Applicants are not assigned
    * here: applications keep arriving afterwards, so each is assigned when they start.
    */
   @Transactional()
-  async publish(id: string) {
-    const row = await this.db.assessmentDistribution.findUnique({
-      where: { id },
-      include: { assessment: { select: { variant: true } } },
-    });
-    if (!row) throw notFound();
+  async publish(id: string, actor?: AuthenticatedUser) {
+    const row = await this.mine(id, actor, { assessment: { select: { variant: true } } });
     if (row.status === AssessmentDistributionStatus.CLOSED) {
       throw DomainError.conflict(ErrorCode.CONFLICT, 'A closed distribution cannot be published.');
     }
@@ -310,21 +390,20 @@ export class DistributionsService extends PrismaRepository {
   }
 
   @Transactional()
-  async close(id: string) {
-    const row = await this.db.assessmentDistribution.findUnique({ where: { id } });
-    if (!row) throw notFound();
+  async close(id: string, actor?: AuthenticatedUser) {
+    const row = await this.mine(id, actor, {});
     if (row.status !== AssessmentDistributionStatus.CLOSED) {
       await this.db.assessmentDistribution.update({
         where: { id },
         data: { status: AssessmentDistributionStatus.CLOSED, closedAt: this.clock.now() },
       });
     }
-    return this.get(id, true);
+    return this.shown(id);
   }
 
-  async assignments(id: string, query: ListQueryDto) {
-    const distribution = await this.db.assessmentDistribution.findUnique({
-      where: { id },
+  async assignments(id: string, query: ListQueryDto, viewer: AuthenticatedUser) {
+    const distribution = await this.db.assessmentDistribution.findFirst({
+      where: { id, ...distributionScope(viewer) },
       select: { maxAttempts: true },
     });
     if (!distribution) throw notFound();
@@ -368,7 +447,10 @@ export class DistributionsService extends PrismaRepository {
     );
   }
 
-  /** Students of the cohort (and track, when the distribution names one) who have no assignment yet. */
+  /**
+   * Enrolled students of the cohort (and track, when the distribution names one) who have no
+   * assignment yet. Who counts is decided in `eligibility.ts`, here and everywhere else.
+   */
   async assignStudents(
     distribution: {
       id: string;
@@ -382,8 +464,7 @@ export class DistributionsService extends PrismaRepository {
     if (!distribution.cohortId) return 0;
     const students = await this.db.student.findMany({
       where: {
-        cohortId: distribution.cohortId,
-        ...(distribution.trackId ? { trackId: distribution.trackId } : {}),
+        ...assessmentStudents(distribution.cohortId, distribution.trackId),
         ...(onlyUserId ? { userId: onlyUserId } : {}),
       },
       select: {

@@ -89,4 +89,17 @@ export class TutorsController {
   ) {
     return this.tutors.deleteDocument(id, documentId);
   }
+
+  @Delete(':id')
+  @ApiOperation({
+    summary:
+      'Delete a tutor and their account for good. Refused (409) while active or once they have history.',
+  })
+  async remove(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<null> {
+    await this.tutors.remove(id, user);
+    return null;
+  }
 }

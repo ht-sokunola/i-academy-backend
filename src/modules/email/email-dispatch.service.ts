@@ -6,7 +6,7 @@ import { CLOCK, Clock } from '../../core/clock/clock';
 import { ObjectStorage } from '../../core/storage/object-storage';
 import { EmailOutbox } from './email-outbox.service';
 import { EmailOutboxRepository } from './email-outbox.repository';
-import { EmailRenderer } from './email-renderer.service';
+import { EmailRenderer, supportEmail } from './email-renderer.service';
 import {
   EMAIL_SENDER,
   EmailSender,
@@ -60,6 +60,7 @@ export class EmailDispatchService {
         message.templateKey as EmailTemplateKey,
         message.subject,
         payload,
+        { SupportEmail: supportEmail(this.email) },
       );
       if (attachments.length) {
         rendered.attachments = await Promise.all(
@@ -80,7 +81,11 @@ export class EmailDispatchService {
       await this.settle(id, message.messageId, attachments, providerId);
       return 'sent';
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
+      // A refused connection to a name with two addresses has an empty message and only a code.
+      const reason =
+        err instanceof Error
+          ? err.message || (err as NodeJS.ErrnoException).code || err.name
+          : String(err);
       if (err instanceof PermanentEmailError || finalAttempt) {
         this.logger.warn({ id, template: message.templateKey, reason }, 'Email failed permanently');
         await this.settle(id, message.messageId, attachments, null, reason);

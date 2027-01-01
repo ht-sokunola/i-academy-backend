@@ -45,7 +45,7 @@ export class DocumentReadError extends Error {
 
 /**
  * Reads an uploaded document. One interface, so the engine behind it can change: today the
- * AI provider chosen by `AI_PROVIDER`, later Textract or another OCR engine.
+ * AI provider in force (`AiProviderService`), later Textract or another OCR engine.
  */
 export abstract class DocumentReader {
   /** A short name for the engine, kept with each result: `anthropic`, `google`, `fake`. */

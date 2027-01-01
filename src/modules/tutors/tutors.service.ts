@@ -4,8 +4,10 @@ import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-pr
 import { randomUUID } from 'node:crypto';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
 import { pagination } from '../../common/dto/pagination.dto';
+import { emptyLast, sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { stillActive } from '../../common/errors/in-use';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { decodeUpload, DOCUMENT_TYPES } from '../../common/utils/upload.util';
 import { CLOCK, Clock } from '../../core/clock/clock';
@@ -90,6 +92,14 @@ function slotRows(tutorId: string, slots: AvailabilitySlotDto[]) {
   return rows;
 }
 
+type Sort = NonNullable<ListTutorsQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.TutorOrderByWithRelationInput> = {
+  name: (firstName) => ({ user: { profile: { firstName } } }),
+  yearsExperience: (order) => ({ yearsExperience: emptyLast(order) }),
+  status: (status) => ({ status }),
+  createdAt: (createdAt) => ({ createdAt }),
+};
+
 @Injectable()
 export class TutorsService extends PrismaRepository {
   constructor(
@@ -122,7 +132,10 @@ export class TutorsService extends PrismaRepository {
       this.db.tutor.findMany({
         where,
         include: tutorInclude,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.TutorOrderByWithRelationInput>(query, SORT, [
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),
@@ -215,7 +228,7 @@ export class TutorsService extends PrismaRepository {
     const tutor = await this.require(id);
     // The account side goes through the users service, which checks the email is free, ends
     // stale sessions and keeps the rules on who may change whom.
-    if (input.email || input.firstName || input.lastName || input.phone) {
+    if (input.email || input.firstName || input.lastName || input.phone !== undefined) {
       await this.users.update(actor, tutor.userId, {
         email: input.email,
         firstName: input.firstName,
@@ -238,6 +251,15 @@ export class TutorsService extends PrismaRepository {
       },
     });
     return this.present(await this.require(id));
+  }
+
+  /** Deletes a tutor who is not active, with their account. Refused once they have history. */
+  async remove(id: string, actor: AuthenticatedUser): Promise<void> {
+    const tutor = await this.require(id);
+    if (tutor.status === TutorStatus.ACTIVE) {
+      throw stillActive('An active tutor can’t be deleted. Make them inactive first.');
+    }
+    await this.users.erase(actor, tutor.userId);
   }
 
   /** Replaces the tutor's week. An admin or the tutor may do it. */

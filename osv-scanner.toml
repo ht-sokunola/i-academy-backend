@@ -5,10 +5,3 @@ id = "GHSA-r9w7-75q6-r884"
 # Review date: the scan fails again after this, forcing a fresh decision.
 ignoreUntil = 2027-03-31
 reason = "cron-parser 4.9.0 is pinned by BullMQ 5. We never parse a cron expression (the one repeating job uses a fixed `every` interval), so the flaw is not reachable. Fix is BullMQ 6. See docs/architecture/decisions.md, decision 10."
-
-[[IgnoredVulns]]
-id = "GHSA-p9q2-3w37-w9wr"
-# Short hold only: the fix (minimatch 11.0.25, published 2026-12-25) is inside the 7-day
-# release cooldown in .npmrc until 2027-01-01. The scan fails again after this date.
-ignoreUntil = 2027-01-02
-reason = "minimatch 11.0.10 is dev tooling only (glob, via @nestjs/cli and friends); it is not in the production dependency tree and never sees untrusted patterns. Fix is 11.0.25, held back by the release cooldown. See docs/architecture/decisions.md, decision 11."

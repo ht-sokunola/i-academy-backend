@@ -2,6 +2,7 @@ import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import type { Role } from '../../generated/prisma/enums';
 
 /** Reads are not audited: only changes, plus sign-in and sign-out (which are POSTs). */
 const AUDITED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -23,6 +24,29 @@ export function auditRead(res: Response, note: AuditNote): void {
   res.locals[AUDIT_NOTE] = note;
 }
 
+/** Where a sign-in handler leaves the account the request was for. */
+const AUDIT_ACTOR = 'auditActor';
+
+/** The account behind a request that carries no access token: a sign-in or a token refresh. */
+export interface AuditActor {
+  id: string;
+  email: string;
+  role: Role;
+}
+
+/**
+ * Names the account a sign-in request was for, so its `audit_logs` row has a person on it.
+ * Such requests arrive with no access token, and without this every sign-in is anonymous.
+ *
+ * Call it only with an account that exists. On a refused sign-in the row then says whose
+ * account was tried and the status says it failed; an attempt on an address with no account
+ * stays anonymous, so the log never records a mistyped or guessed address. Never pass the
+ * password, a token or the address as typed.
+ */
+export function auditActor(res: Response, actor: AuditActor): void {
+  res.locals[AUDIT_ACTOR] = { id: actor.id, email: actor.email, role: actor.role };
+}
+
 const noteOf = (res: Response): string | null => {
   const note = res.locals[AUDIT_NOTE] as AuditNote | undefined;
   if (!note) return null;
@@ -36,7 +60,8 @@ const noteOf = (res: Response): string | null => {
 /**
  * Writes one `audit_logs` row per state-changing request once the response has gone out: who,
  * what route, the outcome and how long it took. Never the request or response body. A read is
- * audited only when its handler asked for it with `auditRead`.
+ * audited only when its handler asked for it with `auditRead`. A sign-in has no signed-in
+ * caller, so its handler names the account with `auditActor`.
  */
 @Injectable()
 export class AuditMiddleware implements NestMiddleware {
@@ -50,7 +75,10 @@ export class AuditMiddleware implements NestMiddleware {
       const note = noteOf(res);
       if (!AUDITED_METHODS.has(req.method) && note === null) return;
       const path = req.originalUrl.split('?')[0];
-      const user = (req as Request & { user?: AuthenticatedUser }).user;
+      // The signed-in caller; failing that, the account a sign-in handler named.
+      const user: AuditActor | undefined =
+        (req as Request & { user?: AuthenticatedUser }).user ??
+        (res.locals[AUDIT_ACTOR] as AuditActor | undefined);
       this.prisma.auditLog
         .create({
           data: {

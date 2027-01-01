@@ -1,12 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
+import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertUnused, stillActive } from '../../common/errors/in-use';
+import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
+import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
-import { CohortStatus, StudentStatus, TrackStatus } from '../../generated/prisma/enums';
+import {
+  AssessmentStatus,
+  CohortStatus,
+  ProgressStatus,
+  StudentStatus,
+  TrackStatus,
+} from '../../generated/prisma/enums';
+import { APPLICATION_VARIANT } from '../assessments/variant';
+import { brokenLock, lockedItems, type TrackLocks } from './track-locks';
 import type {
   AddTutorsDto,
+  ReplaceTutorsDto,
   CreateTrackDto,
   ListTracksQueryDto,
   SyllabusItemDto,
@@ -34,8 +49,24 @@ type TrackRow = Prisma.TrackGetPayload<{ include: typeof include }>;
 
 const notFound = () => DomainError.notFound('Track not found');
 
+type Sort = NonNullable<ListTracksQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.TrackOrderByWithRelationInput> = {
+  name: (name) => ({ name }),
+  createdAt: (createdAt) => ({ createdAt }),
+  status: (status) => ({ status }),
+  tutors: (_count) => ({ tutors: { _count } }),
+  cohorts: (_count) => ({ cohorts: { _count } }),
+};
+
 @Injectable()
 export class TracksService extends PrismaRepository {
+  constructor(
+    txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {
+    super(txHost);
+  }
+
   /** Anyone may browse the tracks on offer; drafts, retired tracks and tutors need a sign-in. */
   async list(query: ListTracksQueryDto, signedIn: boolean) {
     const where: Prisma.TrackWhereInput = {
@@ -45,12 +76,23 @@ export class TracksService extends PrismaRepository {
           : {}
         : { status: TrackStatus.ACTIVE }),
       ...(query.cohortId ? { cohorts: { some: { cohortId: query.cohortId } } } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { name: { contains: query.search, mode: 'insensitive' } },
+              { description: { contains: query.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       this.db.track.findMany({
         where,
         include,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.TrackOrderByWithRelationInput>(query, SORT, [
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),
@@ -62,7 +104,8 @@ export class TracksService extends PrismaRepository {
   async get(id: string, signedIn: boolean): Promise<TrackDto> {
     const track = await this.db.track.findUnique({ where: { id }, include });
     if (!track || (!signedIn && track.status !== TrackStatus.ACTIVE)) throw notFound();
-    return present(track, signedIn);
+    const shown = present(track, signedIn);
+    return signedIn ? { ...shown, locks: await this.locksOn(track) } : shown;
   }
 
   async create(input: CreateTrackDto): Promise<TrackDto> {
@@ -80,8 +123,9 @@ export class TracksService extends PrismaRepository {
     return present(track, true);
   }
 
+  @Transactional()
   async update(id: string, input: UpdateTrackDto): Promise<TrackDto> {
-    await this.require(id);
+    await this.assertEditable(id, input);
     if (input.syllabus) assertUniqueTitles(input.syllabus);
     if (input.name !== undefined) await this.assertNameFree(input.name, id);
     const track = await this.db.track.update({
@@ -97,14 +141,97 @@ export class TracksService extends PrismaRepository {
     return present(track, true);
   }
 
+  /** What the cohorts on this track already depend on. */
+  private async locksOn(track: {
+    id: string;
+    status: TrackStatus;
+    syllabus: Prisma.JsonValue;
+  }): Promise<TrackLocks> {
+    const syllabus = track.syllabus as unknown as SyllabusItemDto[];
+    const cohorts = await this.db.cohort.findMany({
+      where: {
+        status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] },
+        tracks: { some: { trackId: track.id } },
+      },
+      select: {
+        id: true,
+        status: true,
+        startDate: true,
+        endDate: true,
+        taughtItems: { where: { trackId: track.id }, select: { title: true } },
+      },
+    });
+    const running = cohorts
+      .filter((cohort) => cohort.status === CohortStatus.ACTIVE)
+      .map((cohort) => ({ ...cohort, taught: cohort.taughtItems.map((item) => item.title) }));
+    const cohortId = { in: running.map((cohort) => cohort.id) };
+    const [tests, milestones] = running.length
+      ? await Promise.all([
+          this.db.assessment.findMany({
+            where: {
+              trackId: track.id,
+              cohortId,
+              // An entry test is not about what the cohort has been taught.
+              variant: { not: APPLICATION_VARIANT },
+              status: { not: AssessmentStatus.FAILED },
+            },
+            select: { focusAreas: true },
+          }),
+          this.db.progressSnapshot.findMany({
+            where: {
+              status: ProgressStatus.COMPLETED,
+              enrollment: { student: { trackId: track.id, cohortId } },
+            },
+            distinct: ['milestone'],
+            select: { milestone: true },
+          }),
+        ])
+      : [[], []];
+    const used = [
+      ...tests.flatMap((test) => test.focusAreas),
+      ...milestones.map((row) => row.milestone),
+    ];
+    return {
+      name: running.length > 0,
+      status: track.status === TrackStatus.ACTIVE && cohorts.length > 0,
+      syllabus: lockedItems(syllabus, running, used, this.clock.now()),
+    };
+  }
+
+  private async assertEditable(id: string, input: UpdateTrackDto): Promise<void> {
+    const track = await this.db.track.findUnique({
+      where: { id },
+      select: { id: true, name: true, status: true, syllabus: true },
+    });
+    if (!track) throw notFound();
+    const locks = await this.locksOn(track);
+    const refuse = (field: string, message: string) =>
+      DomainError.conflict(ErrorCode.CONFLICT, message, field);
+
+    if (locks.name && input.name !== undefined && input.name !== track.name) {
+      throw refuse('name', 'A track can’t be renamed while a cohort is running on it.');
+    }
+    if (locks.status && input.status !== undefined && input.status !== track.status) {
+      throw refuse(
+        'status',
+        'This track must stay active while a running or upcoming cohort uses it.',
+      );
+    }
+    const broken =
+      input.syllabus &&
+      brokenLock(track.syllabus as unknown as SyllabusItemDto[], locks.syllabus, input.syllabus);
+    if (broken) {
+      throw refuse(
+        'syllabus',
+        `“${broken.title}” can’t be changed, moved or removed: the running cohort has covered it or been tested on it.`,
+      );
+    }
+  }
+
   /** Adds tutors to the track; a tutor already on it keeps their place and gets the new role. */
   async addTutors(id: string, input: AddTutorsDto): Promise<TrackDto> {
     await this.require(id);
-    const ids = [...new Set(input.tutors.map((t) => t.tutorId))];
-    const found = await this.db.tutor.count({ where: { id: { in: ids } } });
-    if (found !== ids.length) {
-      throw DomainError.validation('tutors', 'One of the tutors chosen no longer exists.');
-    }
+    await this.assertTutorsExist(input);
     await this.db.$transaction(
       input.tutors.map((t) =>
         this.db.trackTutor.upsert({
@@ -117,7 +244,74 @@ export class TracksService extends PrismaRepository {
     return this.get(id, true);
   }
 
-  /** Tracks are archived, never deleted: students and applications keep pointing at them. */
+  /** Sets the whole list. Someone left out stops teaching the track; someone kept keeps their place. */
+  async replaceTutors(id: string, input: ReplaceTutorsDto): Promise<TrackDto> {
+    await this.require(id);
+    await this.assertTutorsExist(input);
+    await this.db.$transaction([
+      this.db.trackTutor.deleteMany({
+        where: { trackId: id, tutorId: { notIn: input.tutors.map((t) => t.tutorId) } },
+      }),
+      ...input.tutors.map((t) =>
+        this.db.trackTutor.upsert({
+          where: { trackId_tutorId: { trackId: id, tutorId: t.tutorId } },
+          create: { trackId: id, tutorId: t.tutorId, role: t.role ?? null },
+          update: { role: t.role ?? null },
+        }),
+      ),
+    ]);
+    return this.get(id, true);
+  }
+
+  private async assertTutorsExist(input: ReplaceTutorsDto): Promise<void> {
+    const ids = [...new Set(input.tutors.map((t) => t.tutorId))];
+    const found = await this.db.tutor.count({ where: { id: { in: ids } } });
+    if (found !== ids.length) {
+      throw DomainError.validation('tutors', 'One of the tutors chosen no longer exists.');
+    }
+  }
+
+  /**
+   * Deletes a track nothing was ever done with. One with cohorts, students or applications is
+   * part of their record, so it can only be archived.
+   */
+  @Transactional()
+  async remove(id: string): Promise<void> {
+    // Held so that nothing can be attached to the track while it is checked and deleted.
+    await this.db.$queryRaw`SELECT 1 FROM "tracks" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const track = await this.require(id);
+    if (track.status === TrackStatus.ACTIVE) {
+      throw stillActive('An active track can’t be deleted. Make it inactive first.');
+    }
+    const where = { trackId: id };
+    const [cohorts, students, applications, certificates, resources, assessments, distributions] =
+      await Promise.all([
+        this.db.cohortTrack.count({ where }),
+        this.db.student.count({ where }),
+        this.db.application.count({ where }),
+        this.db.certificate.count({ where }),
+        this.db.resource.count({ where: { ...where, deletedAt: null } }),
+        this.db.assessment.count({ where }),
+        this.db.assessmentDistribution.count({ where }),
+      ]);
+    assertUnused(
+      `“${track.name}”`,
+      [
+        [cohorts, 'cohort', 'cohorts'],
+        [students, 'student', 'students'],
+        [applications, 'application', 'applications'],
+        [certificates, 'certificate', 'certificates'],
+        [resources, 'resource', 'resources'],
+        [assessments || distributions, 'assessment', 'assessments'],
+      ],
+      track.status === TrackStatus.ARCHIVED ? undefined : 'Archive it instead.',
+    );
+    // Removed resources are kept as hidden rows, which would still hold on to the track.
+    await this.db.resource.deleteMany({ where });
+    await this.db.track.delete({ where: { id } });
+  }
+
+  /** Retires a track but keeps it: students and applications go on pointing at it. */
   async archive(id: string): Promise<TrackDto> {
     const track = await this.require(id);
     if (track.status === TrackStatus.ARCHIVED) {
@@ -153,7 +347,10 @@ export class TracksService extends PrismaRepository {
   }
 
   private async require(id: string) {
-    const track = await this.db.track.findUnique({ where: { id }, select: { status: true } });
+    const track = await this.db.track.findUnique({
+      where: { id },
+      select: { name: true, status: true },
+    });
     if (!track) throw notFound();
     return track;
   }

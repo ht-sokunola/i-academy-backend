@@ -67,6 +67,11 @@ export const emailConfig = registerAs('email', () => ({
   smtpUrl: process.env.SMTP_URL ?? '',
   from: process.env.EMAIL_FROM as string,
   replyTo: process.env.EMAIL_REPLY_TO ?? '',
+  /**
+   * The mailbox emails tell people to write to ("please contact …"). A shared mailbox, not a
+   * person. Empty falls back to the reply-to address, then to the sender's.
+   */
+  supportAddress: process.env.EMAIL_SUPPORT_ADDRESS ?? '',
   ratePerSecond: Number(process.env.EMAIL_RATE_PER_SECOND),
   concurrency: Number(process.env.EMAIL_CONCURRENCY),
   /** IANA timezone used to render dates and times in outbound emails. */
@@ -85,7 +90,7 @@ export const AI_PROVIDERS = ['google', 'anthropic', 'openai', 'azure-openai', 'f
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
 /** Used when `AI_MODEL` is not set. Azure names its model by deployment, so it has none. */
-const DEFAULT_AI_MODELS: Record<AiProvider, string> = {
+export const DEFAULT_AI_MODELS: Record<AiProvider, string> = {
   google: 'gemini-3.8-flash',
   anthropic: 'claude-opus-5-6',
   openai: 'gpt-6.3-astra',
@@ -103,11 +108,16 @@ export const normaliseAiProvider = (value: string) =>
 const aiProvider = () => normaliseAiProvider(process.env.AI_PROVIDER as string) as AiProvider;
 
 export const assessmentConfig = registerAs('assessment', () => ({
-  /** Who writes assessment questions, and with which key and model. */
+  /**
+   * Who writes assessment questions and reads documents, and with which key and model. Applies
+   * until the super admin saves a choice in the portal: read it through `AiProviderService`.
+   */
   ai: {
     provider: aiProvider(),
     apiKey: process.env.AI_PROVIDER_KEY || process.env.ANTHROPIC_API_KEY || '',
     model: process.env.AI_MODEL || DEFAULT_AI_MODELS[aiProvider()],
+    /** Tried when the model stays overloaded; a second deployment on Azure. Empty: none. */
+    fallbackModel: process.env.AI_FALLBACK_MODEL ?? '',
     azure: {
       endpoint: process.env.AZURE_OPENAI_ENDPOINT ?? '',
       deployment: process.env.AZURE_OPENAI_DEPLOYMENT ?? '',
@@ -124,7 +134,6 @@ export const assessmentConfig = registerAs('assessment', () => ({
     difficulty: process.env.ASSESSMENT_AUTOGEN_DIFFICULTY as string,
     candidateLevel: process.env.ASSESSMENT_AUTOGEN_CANDIDATE_LEVEL as string,
     questionType: process.env.ASSESSMENT_AUTOGEN_QUESTION_TYPE as string,
-    numQuestions: Number(process.env.ASSESSMENT_AUTOGEN_NUM_QUESTIONS),
     timeLimitMinutes: Number(process.env.ASSESSMENT_AUTOGEN_TIME_LIMIT_MINUTES),
     passingScore: Number(process.env.ASSESSMENT_AUTOGEN_PASSING_SCORE),
     maxAttempts: Number(process.env.ASSESSMENT_AUTOGEN_MAX_ATTEMPTS),

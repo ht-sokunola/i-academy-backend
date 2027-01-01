@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import type { AuthConfig } from '../../config';
 import { IdentityModule } from '../identity/identity.module';
+import { ApplicantLinkService } from './applicant-link.service';
 import { ApplicantRegistrationService } from './applicant-registration.service';
 import { AuthController, JwksController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -43,6 +44,7 @@ import { JwtStrategy } from './jwt.strategy';
   providers: [
     AuthService,
     ApplicantRegistrationService,
+    ApplicantLinkService,
     JwtKeysService,
     JwtStrategy,
     JwtAuthGuard,

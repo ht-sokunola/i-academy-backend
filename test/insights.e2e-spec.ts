@@ -83,6 +83,9 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
           row(6, admin, Role.ADMIN, 'PUT', '/api/v1/role-permissions', 403),
           row(7, admin, Role.ADMIN, 'PUT', '/api/v1/meetings/provider', 403),
           row(8, null, null, 'POST', '/api/v1/auth/login', 401),
+          row(9, superAdmin, Role.SUPER_ADMIN, 'POST', '/api/v1/auth/login', 200),
+          // A sign-in names its account, so an admin sees those of everyone but a super admin.
+          row(10, tutor, Role.TUTOR, 'POST', '/api/v1/auth/login', 200),
         ],
       });
     };
@@ -101,8 +104,8 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
     it('gives the super admin everything, with IP address and user agent', async () => {
       await seed();
       const all = await api().get('/api/v1/audit-logs').set(as(superAdmin)).expect(200);
-      expect(all.body.pagination.total).toBe(8);
-      expect(all.body.counts).toEqual({ total: 8, success: 3, clientErrors: 4, serverErrors: 1 });
+      expect(all.body.pagination.total).toBe(10);
+      expect(all.body.counts).toEqual({ total: 10, success: 5, clientErrors: 4, serverErrors: 1 });
       expect(all.body.data[0]).toMatchObject({
         path: '/api/v1/auth/login',
         ipAddress: '203.0.113.9',
@@ -114,13 +117,16 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
       await seed();
       const mine = await api().get('/api/v1/audit-logs').set(as(admin)).expect(200);
       expect(mine.body.data.map((log: { path: string }) => log.path)).toEqual([
+        '/api/v1/auth/login',
         '/api/v1/applications',
         '/api/v1/meetings/abc/attendance/x',
         '/api/v1/cohorts',
       ]);
-      expect(mine.body.pagination.total).toBe(3);
+      // The one sign-in an admin sees is the tutor's: not the anonymous one, not the super admin's.
+      expect(mine.body.data[0]).toMatchObject({ userId: tutor.id, userRole: 'TUTOR' });
+      expect(mine.body.pagination.total).toBe(4);
       // The counts describe the admin's view, so they give nothing away either.
-      expect(mine.body.counts).toEqual({ total: 3, success: 3, clientErrors: 0, serverErrors: 0 });
+      expect(mine.body.counts).toEqual({ total: 4, success: 4, clientErrors: 0, serverErrors: 0 });
       for (const log of mine.body.data as Record<string, unknown>[]) {
         expect(Object.keys(log).sort()).toEqual(
           [
@@ -148,7 +154,7 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
         '?role=SUPER_ADMIN',
         `?actor=${encodeURIComponent(superAdmin.email)}`,
         '?path=role-permissions',
-        '?search=auth',
+        '?search=auth&statusMin=400',
         `?search=${superAdmin.id}`,
         '?statusMin=400',
         '?method=delete',
@@ -168,9 +174,11 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
         res.body.data.map((log) => log.path);
 
       expect(paths(await get(`?actor=${tutor.email.slice(0, 8).toUpperCase()}`))).toEqual([
+        '/api/v1/auth/login',
         '/api/v1/meetings/abc/attendance/x',
       ]);
       expect((await get('?role=ADMIN')).body.pagination.total).toBe(4);
+      expect(paths(await get('?path=/auth/&role=TUTOR'))).toEqual(['/api/v1/auth/login']);
       expect((await get('?search=COHORTS')).body.pagination.total).toBe(2);
       expect((await get(`?search=${admin.email}`)).body.pagination.total).toBe(4);
       expect(
@@ -178,7 +186,7 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
           .pagination.total,
       ).toBe(2);
       const second = await get('?limit=3&page=2').expect(200);
-      expect(second.body.pagination).toEqual({ page: 2, limit: 3, total: 8, totalPages: 3 });
+      expect(second.body.pagination).toEqual({ page: 2, limit: 3, total: 10, totalPages: 4 });
       expect(second.body.data).toHaveLength(3);
       await get('?role=WIZARD').expect(400);
     });
@@ -190,8 +198,8 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
         .set(as(superAdmin))
         .expect(200);
       // Paging is ignored: an export is every matching row up to the limit.
-      expect(full.body.data).toMatchObject({ total: 8, limit: 5000, truncated: false });
-      expect(full.body.data.logs).toHaveLength(8);
+      expect(full.body.data).toMatchObject({ total: 10, limit: 5000, truncated: false });
+      expect(full.body.data.logs).toHaveLength(10);
       expect(full.body.data.logs[0].ipAddress).toBe('203.0.113.9');
 
       const narrow = await api()
@@ -216,7 +224,7 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
         userRole: 'SUPER_ADMIN',
         method: 'GET',
         statusCode: 200,
-        path: '/api/v1/audit-logs/export?rows=8&total=8&truncated=false',
+        path: '/api/v1/audit-logs/export?rows=10&total=10&truncated=false',
       });
       expect(rows[1]).toMatchObject({
         userId: admin.id,
@@ -450,6 +458,7 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
       expect(res.body.counts).toEqual({ students: 2, atRisk: 0, measured: 0, notMeasured: 2 });
       expect(res.body.thresholds).toEqual({
         attendancePercentage: 75,
+        minMarkedSessions: 3,
         assessmentPassPercentage: 50,
       });
       const list = await api().get('/api/v1/students').set(as(admin)).expect(200);
@@ -475,7 +484,14 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
         attendance: { attended: 2, marked: 4, rate: 50 },
         assessments: null,
         reasons: [
-          { code: 'attendance_below_minimum', attended: 2, marked: 4, rate: 50, minimum: 75 },
+          {
+            code: 'attendance_below_minimum',
+            attended: 2,
+            marked: 4,
+            rate: 50,
+            minimum: 75,
+            minimumMarked: 3,
+          },
         ],
       });
       expect(res.body.counts).toEqual({ students: 2, atRisk: 1, measured: 2, notMeasured: 0 });
@@ -489,9 +505,91 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
       const raised = await atRisk(admin).expect(200);
       expect(numbers(raised)).toEqual(['STU-bola', 'STU-ada']);
       expect(raised.body.data[1].reasons).toEqual([
-        { code: 'attendance_below_minimum', attended: 3, marked: 4, rate: 75, minimum: 80 },
+        {
+          code: 'attendance_below_minimum',
+          attended: 3,
+          marked: 4,
+          rate: 75,
+          minimum: 80,
+          minimumMarked: 3,
+        },
       ]);
       expect(raised.body.thresholds.attendancePercentage).toBe(80);
+    });
+
+    it('does not let attendance flag anyone before enough sessions are marked', async () => {
+      const ada = await student('ada', cyber);
+      const bola = await student('bola', cyber);
+      const rules = (body: Record<string, unknown>, user = superAdmin) =>
+        api().put('/api/v1/meetings/attendance-settings').set(as(user)).send(body);
+      // One absence out of one session is 0%, and no reason to worry anyone yet.
+      await attendance(ada, 0, 1);
+      await attendance(bola, 0, 2);
+      const early = await atRisk(admin).expect(200);
+      expect(early.body.data).toEqual([]);
+      // They are measured (the figures exist); attendance just cannot flag them yet.
+      expect(early.body.counts).toEqual({ students: 2, atRisk: 0, measured: 2, notMeasured: 0 });
+      expect(early.body.thresholds.minMarkedSessions).toBe(3);
+      expect((await api().get('/api/v1/students').set(as(admin)).expect(200)).body.atRisk).toBe(0);
+
+      // Bola's third marked session reaches the minimum; Ada still has one.
+      await attendance(bola, 1, 1);
+      const third = await atRisk(admin).expect(200);
+      expect(numbers(third)).toEqual(['STU-bola']);
+      expect(third.body.data[0].reasons).toEqual([
+        {
+          code: 'attendance_below_minimum',
+          attended: 1,
+          marked: 3,
+          rate: 33,
+          minimum: 75,
+          minimumMarked: 3,
+        },
+      ]);
+
+      // The minimum is the academy's setting, for the super admin, within bounds.
+      await rules({ at_risk_min_marked_sessions: 1 }, admin).expect(403);
+      await rules({ at_risk_min_marked_sessions: 0 }).expect(400);
+      await rules({ at_risk_min_marked_sessions: 101 }).expect(400);
+      await rules({ at_risk_min_marked_sessions: 1.5 }).expect(400);
+      const saved = await rules({ at_risk_min_marked_sessions: 1 }).expect(200);
+      expect(saved.body.data).toMatchObject({
+        at_risk_min_marked_sessions: 1,
+        at_risk_min_assessment_pass_percentage: 50,
+        course_min_attendance_percentage: 75,
+      });
+      const lowered = await atRisk(admin).expect(200);
+      expect(numbers(lowered)).toEqual(['STU-ada', 'STU-bola']);
+      expect(lowered.body.thresholds.minMarkedSessions).toBe(1);
+      await rules({ at_risk_min_marked_sessions: 4 }).expect(200);
+      expect((await atRisk(admin).expect(200)).body.data).toEqual([]);
+    });
+
+    it('takes the assessment pass minimum from the same settings', async () => {
+      const ada = await student('ada', cyber);
+      // 1 passed of 2 concluded: exactly half.
+      await assigned(ada, 'passed');
+      await assigned(ada, 'failed');
+      expect((await atRisk(admin).expect(200)).body.data).toEqual([]);
+
+      const rules = (body: Record<string, unknown>) =>
+        api().put('/api/v1/meetings/attendance-settings').set(as(superAdmin)).send(body);
+      await rules({ at_risk_min_assessment_pass_percentage: 101 }).expect(400);
+      await rules({ at_risk_min_assessment_pass_percentage: -1 }).expect(400);
+      await rules({ at_risk_min_assessment_pass_percentage: 60 }).expect(200);
+      const raised = await atRisk(admin).expect(200);
+      expect(numbers(raised)).toEqual(['STU-ada']);
+      expect(raised.body.data[0].reasons).toEqual([
+        { code: 'assessments_failed', count: 1, concluded: 2, passRate: 50, minimum: 60 },
+      ]);
+      expect(raised.body.thresholds).toEqual({
+        attendancePercentage: 75,
+        minMarkedSessions: 3,
+        assessmentPassPercentage: 60,
+      });
+      // 0 switches the assessment check off.
+      await rules({ at_risk_min_assessment_pass_percentage: 0 }).expect(200);
+      expect((await atRisk(admin).expect(200)).body.data).toEqual([]);
     });
 
     it('flags students who passed fewer than half of their concluded assessments', async () => {
@@ -538,10 +636,10 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
       const bola = await student('bola', cyber);
       const chidi = await student('chidi', cloud);
       const gone = await student('gone', cyber, StudentStatus.WITHDRAWN);
-      await attendance(ada, 1, 2); // 50%
-      await attendance(bola, 0, 2); // 0%, and a failed assessment: two reasons
+      await attendance(ada, 2, 4); // 50%
+      await attendance(bola, 0, 3); // 0%, and a failed assessment: two reasons
       await assigned(bola, 'failed');
-      await attendance(chidi, 0, 1);
+      await attendance(chidi, 0, 3);
       await attendance(gone, 0, 3);
 
       const all = await atRisk(admin).expect(200);
@@ -565,8 +663,8 @@ describe('Insights: audit log for admins, at-risk students, system health', () =
     it('shows a tutor their own tracks only, on the list, the count and the dashboard', async () => {
       const ada = await student('ada', cyber);
       const chidi = await student('chidi', cloud);
-      await attendance(ada, 0, 2);
-      await attendance(chidi, 0, 2);
+      await attendance(ada, 0, 3);
+      await attendance(chidi, 0, 3);
 
       const theirs = await atRisk(tutor).expect(200);
       expect(numbers(theirs)).toEqual(['STU-ada']);

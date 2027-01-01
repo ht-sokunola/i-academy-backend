@@ -101,7 +101,7 @@
               <table border="0" cellspacing="0" cellpadding="0">
                 <tr>
                   <td style="vertical-align: middle">
-                    <img src="https://res.cloudinary.com/dador6eng/image/upload/v1757505663/earth_pvo6xa.png"
+                    <img src="https://iacademy-public-assets.s3.eu-west-1.amazonaws.com/ht-logo-white.png"
                       alt="Heirs Tech Academy Logo" width="288" height="40" style="
                           display: block;
                           border: 0;
@@ -134,28 +134,25 @@
               <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-bottom: 24px">
                 <p style="margin-bottom: 16px">
                   Congratulations! The Heirs Technologies Training Centre (Heirs Tech Academy) team is
-                  delighted to have you join the {{ .Year }} cohort of our {{ .TrackName }}
-                  Training Program. A truly transformative learning experience
-                  awaits you and we are extremely excited to welcome you to the Heirs Technologies
-                  tech community.
+                  delighted to have you join our {{ .ProgrammeName }}. A truly transformative
+                  learning experience awaits you and we are extremely excited to welcome you to the
+                  Heirs Technologies tech community.
                 </p>
 
                 <p style="margin-bottom: 16px">
                   Please note that this email serves as the official letter of admission, and we
                   can't wait to kick off the orientation process as you formally join this cohort.
-                  You have been admitted into the {{ .ApplicantTrack }} track, which is for a
-                  duration of {{ .CohortDuration }} months starting from {{ .CohortStartDate }} to
-                  {{ .CohortEndDate }}.
+                  {{ .AdmissionSummary }}
                 </p>
 
                 <p style="font-weight: 700; color: #1a1a1a; margin-top: 24px">So, what's next?</p>
                 <ul>
-                  <li>Confirm your acceptance into the program</li>
+                  <li>Confirm your acceptance into the programme</li>
                   <li>
                     Confirm your commitment to completing the training within the stipulated
                     timeframe
                   </li>
-                  <li>Read and sign the program code of conduct</li>
+                  <li>Read and sign the programme code of conduct</li>
                   <li>Read and sign the photo & media consent form</li>
                   <li>
                     Submit a letter of recommendation from a professional or academic reference
@@ -163,8 +160,7 @@
                 </ul>
 
                 <p style="margin-top: 16px">
-                  All the above should be submitted using the link below on or before
-                  <strong>{{ .OnboardingDeadline }}</strong>.
+                  All the above should be submitted using the link below.
                 </p>
 
                 <div align="center">
@@ -180,22 +176,21 @@
                   </li>
                   <li>
                     Open a Microsoft Outlook email - if you don't already have one. This is the
-                    email we will use for all official program communication.
+                    email we will use for all official programme communication.
                   </li>
                 </ul>
 
                 <blockquote>
                   PS: The email address should carry your first name and last name for easy
-                  identification. For example: mercy.ajiboye@outlook.com. Feel free to add numbers
-                  or special characters if your name is common. For example:
-                  mercy.ajiboye123@outlook.com
+                  identification. For example: firstname.lastname@outlook.com. Feel free to add
+                  numbers or special characters if your name is common. For example:
+                  firstname.lastname123@outlook.com
                 </blockquote>
 
                 <p style="margin-top: 16px">
-                  Make yourself available for the physical orientation program holding at
-                  Heirs Tech Academy, Africa Prudential Place, 220B, Ikorodu Road, PalmGrove, Lagos on the
-                  {{ .OrientationDate }} at {{ .OrientationTime }} prompt. Please come looking
-                  your best. <i>(Slippers are not allowed)</i>
+                  Make yourself available for the physical orientation programme. The date, time
+                  and venue will be sent to you separately. Please come looking your best.
+                  <i>(Slippers are not allowed)</i>
                 </p>
 
                 <blockquote>
@@ -204,9 +199,9 @@
                 </blockquote>
 
                 <p style="margin-top: 16px">
-                  If you have any specific inquiries about the program, please contact
-                  <a href="mailto:mercy.ajiboye@heirstechnologies.com"
-                    style="color: #fe0000; text-decoration: none">Mercy Ajiboye</a>.
+                  If you have any specific enquiries about the programme, please contact
+                  <a href="mailto:{{ .SupportEmail }}"
+                    style="color: #fe0000; text-decoration: none">the Heirs Tech Academy team</a>.
                 </p>
               </div>
 
@@ -218,12 +213,8 @@
 
               <div class="signature">
                 <div style="font-weight: 700; color: #1a1a1a; font-size: 18px; margin-bottom: 4px">
-                  Mercy Ajiboye
+                  Heirs Tech Academy
                 </div>
-                <div style="color: #fe0000; font-weight: 600; font-size: 14px; margin-bottom: 4px">
-                  Program Coordinator
-                </div>
-                <div style="color: #666; font-size: 14px; margin-bottom: 16px">Heirs Tech Academy</div>
               </div>
             </td>
           </tr>

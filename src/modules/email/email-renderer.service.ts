@@ -29,6 +29,20 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
+/** The bare address in `Name <address>`, or the value itself when it is already bare. */
+export function addressOf(mailbox: string): string {
+  const bracketed = /<([^<>]+)>/.exec(mailbox);
+  return (bracketed ? bracketed[1] : mailbox).trim();
+}
+
+/**
+ * The mailbox emails tell people to write to: the configured support address, else the reply-to
+ * address, else the sender's. Never a named person's address written into a template.
+ */
+export function supportEmail(email: { supportAddress: string; replyTo: string; from: string }) {
+  return addressOf(email.supportAddress || email.replyTo || email.from);
+}
+
 /**
  * Fills a template's `{{ .Key }}` placeholders. Values in `data` are HTML-escaped; values in
  * `html` are inserted as they are and must never carry user input. Unknown placeholders render
@@ -38,8 +52,18 @@ export function htmlToText(html: string): string {
 export class EmailRenderer {
   private readonly cache = new Map<EmailTemplateKey, string>();
 
-  render(key: EmailTemplateKey, subject: string, payload: EmailPayload): RenderedEmail {
+  /**
+   * @param defaults values every email may use and no sender has to pass, such as the support
+   * mailbox. HTML-escaped like `data`; a value in the payload with the same name wins.
+   */
+  render(
+    key: EmailTemplateKey,
+    subject: string,
+    payload: EmailPayload,
+    defaults: Record<string, string> = {},
+  ): RenderedEmail {
     const values: Record<string, string> = { Year: String(new Date().getFullYear()) };
+    for (const [k, v] of Object.entries(defaults)) values[k] = escapeHtml(v);
     for (const [k, v] of Object.entries(payload.data)) values[k] = escapeHtml(v);
     for (const [k, v] of Object.entries(payload.html ?? {})) values[k] = v;
     const html = this.load(key).replace(PLACEHOLDER, (_m, name: string) => values[name] ?? '');

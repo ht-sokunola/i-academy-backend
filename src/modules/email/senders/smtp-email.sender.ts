@@ -37,8 +37,9 @@ export class SmtpEmailSender implements EmailSender {
       })) as { messageId: string };
       return info.messageId;
     } catch (err) {
-      const code = (err as { responseCode?: number }).responseCode;
-      if (code && code >= 500 && code < 600 && code !== 554 && code !== 552) {
+      const { responseCode: code, code: kind } = err as { responseCode?: number; code?: string };
+      // A refused sign-in (535) says our settings are wrong, not the message: keep it and retry.
+      if (kind !== 'EAUTH' && code && code >= 500 && code < 600 && code !== 554 && code !== 552) {
         // 5xx SMTP replies are permanent rejections (bad mailbox, policy), except a few transient ones.
         throw new PermanentEmailError(`SMTP ${code}`);
       }

@@ -9,6 +9,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 export function applyDocGenerationEnv(): void {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const placeholders: Record<string, string> = {
+    NODE_ENV: 'development',
     WEB_BASE_URL: 'https://example.invalid',
     DATABASE_URL: 'postgresql://openapi@localhost:5432/openapi',
     REDIS_URL: 'redis://localhost:6379/0',
@@ -17,6 +18,7 @@ export function applyDocGenerationEnv(): void {
     APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
     HASH_PEPPER: randomBytes(32).toString('base64url'),
     EMAIL_TRANSPORT: 'log',
+    STORAGE_DRIVER: 'memory',
     AI_PROVIDER: 'fake',
   };
   for (const [key, value] of Object.entries(placeholders)) {

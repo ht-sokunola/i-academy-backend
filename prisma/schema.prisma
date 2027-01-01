@@ -41,6 +41,7 @@ model User {
   notificationPreference NotificationPreference?
   certificatesIssued     Certificate[]           @relation("CertificateIssuer")
   certificatesRevoked    Certificate[]           @relation("CertificateRevoker")
+  taughtItemsMarked      CohortTaughtItem[]
 
   @@map("users")
 }
@@ -392,6 +393,7 @@ model Track {
   assessments             Assessment[]
   assessmentDistributions AssessmentDistribution[]
   certificates            Certificate[]
+  taughtItems             CohortTaughtItem[]
 
   @@index([status])
   @@map("tracks")
@@ -409,6 +411,12 @@ model Cohort {
   applicationStartAt      DateTime?                @map("application_start_at")
   applicationEndAt        DateTime?                @map("application_end_at")
   applicationFormId       String?                  @map("application_form_id") @db.Uuid
+  /// When applicants may sit the entry tests. Null only on cohorts from before these dates existed.
+  entryTestStartAt        DateTime?                @map("entry_test_start_at")
+  entryTestEndAt          DateTime?                @map("entry_test_end_at")
+  /// Questions per section in the entry tests written when the cohort becomes active.
+  entryKnowledgeQuestions Int                      @default(10) @map("entry_knowledge_questions")
+  entryAptitudeQuestions  Int                      @default(10) @map("entry_aptitude_questions")
   createdAt               DateTime                 @default(now()) @map("created_at")
   updatedAt               DateTime                 @updatedAt @map("updated_at")
   description             String
@@ -421,6 +429,7 @@ model Cohort {
   assessmentDistributions AssessmentDistribution[]
   notifications           Notification[]
   certificates            Certificate[]
+  taughtItems             CohortTaughtItem[]
 
   @@index([status])
   @@index([applicationFormId])
@@ -779,24 +788,27 @@ enum AssessmentTaskStatus {
 /// A set of generated questions. Replaces the outside assessment service: everything about
 /// assessments now lives in this database.
 model Assessment {
-  id                String           @id @db.Uuid
-  courseType        String           @map("course_type") @db.VarChar(120)
-  difficulty        String           @db.VarChar(40)
-  questionType      String           @map("question_type") @db.VarChar(40)
-  candidateLevel    String?          @map("candidate_level") @db.VarChar(120)
-  focusAreas        String[]         @map("focus_areas")
+  id                 String           @id @db.Uuid
+  courseType         String           @map("course_type") @db.VarChar(120)
+  difficulty         String           @db.VarChar(40)
+  questionType       String           @map("question_type") @db.VarChar(40)
+  candidateLevel     String?          @map("candidate_level") @db.VarChar(120)
+  focusAreas         String[]         @map("focus_areas")
   /// "application" (entry test for applicants) or "track" (test for enrolled students).
-  variant           String           @db.VarChar(40)
-  numQuestions      Int              @map("num_questions")
+  variant            String           @db.VarChar(40)
+  /// The whole test. An entry test also keeps the size of each of its two sections.
+  numQuestions       Int              @map("num_questions")
+  knowledgeQuestions Int?             @map("knowledge_questions")
+  aptitudeQuestions  Int?             @map("aptitude_questions")
   /// Minutes a taker gets when the distribution sets no limit of its own.
-  estimatedDuration Int              @map("estimated_duration")
-  status            AssessmentStatus @default(GENERATING)
-  failureReason     String?          @map("failure_reason") @db.VarChar(500)
-  cohortId          String?          @map("cohort_id") @db.Uuid
-  trackId           String?          @map("track_id") @db.Uuid
-  createdById       String?          @map("created_by_id") @db.Uuid
-  createdAt         DateTime         @default(now()) @map("created_at")
-  generatedAt       DateTime?        @map("generated_at")
+  estimatedDuration  Int              @map("estimated_duration")
+  status             AssessmentStatus @default(GENERATING)
+  failureReason      String?          @map("failure_reason") @db.VarChar(500)
+  cohortId           String?          @map("cohort_id") @db.Uuid
+  trackId            String?          @map("track_id") @db.Uuid
+  createdById        String?          @map("created_by_id") @db.Uuid
+  createdAt          DateTime         @default(now()) @map("created_at")
+  generatedAt        DateTime?        @map("generated_at")
 
   cohort        Cohort?                  @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   track         Track?                   @relation(fields: [trackId], references: [id], onDelete: SetNull)
@@ -813,19 +825,23 @@ model Assessment {
 }
 
 model AssessmentQuestion {
-  id            String @id @db.Uuid
-  assessmentId  String @map("assessment_id") @db.Uuid
+  id             String   @id @db.Uuid
+  assessmentId   String   @map("assessment_id") @db.Uuid
   /// The key the frontend uses in answer maps: "q1", "q2", …
-  key           String @db.VarChar(20)
-  position      Int
-  type          String @db.VarChar(40)
-  question      String
-  options       Json
-  /// The text of the right option, exactly as it appears in `options`.
-  correctAnswer String @map("correct_answer")
-  explanation   String
-  difficulty    String @db.VarChar(40)
-  topic         String @db.VarChar(200)
+  key            String   @db.VarChar(20)
+  position       Int
+  type           String   @db.VarChar(40)
+  question       String
+  options        Json
+  /// The right answer as text: for one right option, exactly as it appears in `options`.
+  correctAnswer  String   @map("correct_answer")
+  /// Every right option of a multiple selection, or every accepted form of a short answer.
+  correctAnswers String[] @default([]) @map("correct_answers")
+  explanation    String
+  difficulty     String   @db.VarChar(40)
+  topic          String   @db.VarChar(200)
+  /// "track_knowledge" or "aptitude" in an entry test; null in a test without sections.
+  section        String?  @db.VarChar(40)
 
   assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
 
@@ -1049,12 +1065,18 @@ model NotificationRecipient {
 
 /// Which optional emails a person gets; see NotificationPolicy for what each switch governs.
 model NotificationPreference {
-  userId             String   @id @map("user_id") @db.Uuid
-  emailNotifications Boolean  @default(true) @map("email_notifications")
-  smsNotifications   Boolean  @default(false) @map("sms_notifications")
-  pushNotifications  Boolean  @default(true) @map("push_notifications")
-  weeklyReports      Boolean  @default(true) @map("weekly_reports")
-  updatedAt          DateTime @updatedAt @map("updated_at")
+  userId          String   @id @map("user_id") @db.Uuid
+  /// The master switch: off stops every optional email, whatever the others say.
+  emailEnabled    Boolean  @default(true) @map("email_enabled")
+  /// Updates about sessions and assessments (scheduled, changed, cancelled, opened, closed).
+  updateEmails    Boolean  @default(true) @map("update_emails")
+  /// Reminders: a session about to start, an assessment about to close.
+  reminderEmails  Boolean  @default(true) @map("reminder_emails")
+  /// The score once an assessment is marked.
+  resultEmails    Boolean  @default(true) @map("result_emails")
+  /// An email copy of notifications staff send to the portal inbox.
+  inboxCopyEmails Boolean  @default(false) @map("inbox_copy_emails")
+  updatedAt       DateTime @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1074,6 +1096,22 @@ model MeetingProviderSetting {
   updatedAt   DateTime @map("updated_at")
 
   @@map("meeting_provider_settings")
+}
+
+/// The AI provider the super admin chose. No row: the environment settings apply.
+model AiProviderSetting {
+  id          Int      @id @default(1)
+  /// "google", "anthropic", "openai" or "azure-openai".
+  provider    String   @db.VarChar(20)
+  /// Each provider's setup, key included, as sealed JSON. Kept so switching back needs no re-entry.
+  google      String?
+  anthropic   String?
+  openai      String?
+  azureOpenai String?  @map("azure_openai")
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @map("updated_at")
+
+  @@map("ai_provider_settings")
 }
 
 model Meeting {
@@ -1120,6 +1158,8 @@ model MeetingParticipant {
   name      String?   @db.VarChar(200)
   /// "organizer" or "attendee".
   role      String    @db.VarChar(20)
+  /// Invited by name, not through the cohort. They stay on the emails after withdrawing.
+  named     Boolean   @default(false)
   /// Null until attendance is marked.
   attended  Boolean?
   joinTime  DateTime? @map("join_time")
@@ -1238,4 +1278,23 @@ model Certificate {
   @@index([cohortId, trackId])
   @@index([status, issuedAt])
   @@map("certificates")
+}
+
+/// A syllabus item a cohort has been taught, as its tutors mark it.
+model CohortTaughtItem {
+  id         String   @id @db.Uuid
+  cohortId   String   @map("cohort_id") @db.Uuid
+  trackId    String   @map("track_id") @db.Uuid
+  /// The item's title in the track's syllabus. It cannot change while the item is marked.
+  title      String
+  taughtAt   DateTime @map("taught_at")
+  markedById String?  @map("marked_by_id") @db.Uuid
+
+  cohort   Cohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  track    Track  @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  markedBy User?  @relation(fields: [markedById], references: [id], onDelete: SetNull)
+
+  @@unique([cohortId, trackId, title])
+  @@index([trackId])
+  @@map("cohort_taught_items")
 }

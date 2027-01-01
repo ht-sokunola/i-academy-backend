@@ -2,6 +2,8 @@ import { availabilityWindow, focusAreas } from './assessment-provisioning.servic
 
 const NOW = new Date('2027-01-20T11:00:00Z');
 const cohort = {
+  entryTestStartAt: null,
+  entryTestEndAt: null,
   applicationStartAt: new Date('2027-01-10T00:00:00Z'),
   applicationEndAt: new Date('2027-02-10T00:00:00Z'),
   startDate: new Date('2027-03-01T00:00:00Z'),
@@ -9,10 +11,21 @@ const cohort = {
 };
 
 describe('when an entry test is open', () => {
-  it('follows the application window', () => {
+  it('uses the entry test dates when the cohort has them', () => {
+    const window = {
+      entryTestStartAt: new Date('2027-01-25T08:00:00Z'),
+      entryTestEndAt: new Date('2027-02-14T17:30:00Z'),
+    };
+    expect(availabilityWindow({ ...cohort, ...window }, NOW)).toEqual({
+      from: window.entryTestStartAt,
+      until: window.entryTestEndAt,
+    });
+  });
+
+  it('follows the application window to the end of its last day', () => {
     expect(availabilityWindow(cohort, NOW)).toEqual({
       from: cohort.applicationStartAt,
-      until: cohort.applicationEndAt,
+      until: new Date('2027-02-11T00:00:00Z'),
     });
   });
 
