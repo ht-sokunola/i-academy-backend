@@ -17,7 +17,7 @@ import {
 } from './helpers/test-app';
 
 const PATH = '/api/v1/ai-provider';
-const KEY = 'AIza-very-secret-key-1';
+const KEY = 'fake-fake-fake-fake';
 
 /** Every model call is answered here; nothing leaves the machine. */
 type Call = { url: string; method: string; headers: Record<string, string>; redirect?: string };
@@ -221,7 +221,7 @@ describe('AI provider settings', () => {
     ];
     statusOf = () => 401;
     seen.push(await save({ ...google, api_key: 'another-secret' }).expect(400));
-    for (const res of seen) expect(res.text).not.toMatch(/very-secret|another-secret/);
+    for (const res of seen) expect(res.text).not.toMatch(/fake-fake|another-secret/);
     expect(saved.body.data.providers.google).toMatchObject({ configured: true, key: 'saved' });
     const row = await ctx.prisma.aiProviderSetting.findUniqueOrThrow({ where: { id: 1 } });
     expect(row.google).toMatch(/^v1\./);
