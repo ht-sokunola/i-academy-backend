@@ -1,3 +1,4 @@
+import type { SortOrder } from '../../common/dto/sorting.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -179,7 +180,19 @@ export class CancelMeetingQueryDto {
   reason?: string;
 }
 
+const MEETING_SORTS = ['title', 'start_time', 'organizer_name', 'participants'] as const;
+
 export class ListMeetingsQueryDto {
+  @ApiPropertyOptional({ enum: MEETING_SORTS, description: 'Newest first when left out' })
+  @IsOptional()
+  @IsIn(MEETING_SORTS)
+  sort?: (typeof MEETING_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'asc' })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  order: SortOrder = 'asc';
+
   @ApiPropertyOptional({ default: 0 })
   @IsOptional()
   @Type(() => Number)

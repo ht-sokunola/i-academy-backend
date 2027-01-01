@@ -4,6 +4,7 @@ import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { Queue } from 'bullmq';
 import { STAFF_ROLES } from '../../common/decorators/roles.decorator';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { stillActive } from '../../common/errors/in-use';
@@ -72,6 +73,18 @@ function deleteBlock(
   return null;
 }
 
+const SORT: Record<
+  NonNullable<ListAssessmentsQueryDto['sort']>,
+  (order: SortOrder) => Prisma.AssessmentOrderByWithRelationInput
+> = {
+  course_type: (courseType) => ({ courseType }),
+  difficulty: (difficulty) => ({ difficulty }),
+  estimated_duration: (estimatedDuration) => ({ estimatedDuration }),
+  question_type: (questionType) => ({ questionType }),
+  num_questions: (numQuestions) => ({ numQuestions }),
+  created_at: (createdAt) => ({ createdAt }),
+};
+
 @Injectable()
 export class AssessmentsService extends PrismaRepository {
   private readonly logger = new Logger(AssessmentsService.name);
@@ -116,7 +129,7 @@ export class AssessmentsService extends PrismaRepository {
           ...deletability,
           _count: { select: { ...deletability._count.select, questions: true } },
         },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy(query, SORT, [{ createdAt: 'desc' }, { id: 'desc' }]),
         skip: query.skip,
         take: query.page_size,
       }),

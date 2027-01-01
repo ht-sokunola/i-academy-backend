@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { ADMIN_ROLES, STAFF_ROLES } from '../../common/decorators/roles.decorator';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { stillActive } from '../../common/errors/in-use';
@@ -135,6 +136,16 @@ function readAttendees(raw: unknown[] | undefined): { email: string; name: strin
   }
   return [...seen].map(([email, name]) => ({ email, name }));
 }
+
+const SORT: Record<
+  NonNullable<ListMeetingsQueryDto['sort']>,
+  (order: SortOrder) => Prisma.MeetingOrderByWithRelationInput
+> = {
+  title: (title) => ({ title }),
+  start_time: (startTime) => ({ startTime }),
+  organizer_name: (organizerName) => ({ organizerName }),
+  participants: (_count) => ({ participants: { _count } }),
+};
 
 @Injectable()
 export class MeetingsService extends PrismaRepository {
@@ -381,7 +392,10 @@ export class MeetingsService extends PrismaRepository {
       this.db.meeting.findMany({
         where,
         include: withPeople,
-        orderBy: [{ startTime: scope === 'upcoming' ? 'asc' : 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy(query, SORT, [
+          { startTime: scope === 'upcoming' ? 'asc' : 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),

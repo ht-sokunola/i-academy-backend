@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEnum, IsOptional, IsString, IsUUID, Length } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText } from '../../common/transformers';
 import { CertificateStatus } from '../../generated/prisma/enums';
 
@@ -13,7 +13,14 @@ export const DEFAULT_CERTIFICATE_TITLE = 'Certificate of Completion';
 export const SKIP_REASONS = ['NOT_GRADUATED', 'ALREADY_CERTIFIED', 'NO_NAME'] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
 
-export class ListCertificatesQueryDto extends PageQueryDto {
+export class ListCertificatesQueryDto extends SortedPageQuery([
+  'recipientName',
+  'trackName',
+  'cohortName',
+  'serial',
+  'issuedAt',
+  'status',
+]) {
   @ApiPropertyOptional({ enum: CertificateStatus, enumName: 'CertificateStatus' })
   @IsOptional()
   @IsEnum(CertificateStatus)

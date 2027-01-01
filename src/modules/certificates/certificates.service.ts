@@ -3,6 +3,7 @@ import { TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { ConfigService } from '@nestjs/config';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { pagination } from '../../common/dto/pagination.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -77,6 +78,18 @@ const taughtBy = (userId: string): Prisma.CertificateWhereInput => ({
   track: { tutors: { some: { tutor: { userId } } } },
 });
 
+const SORT: Record<
+  NonNullable<ListCertificatesQueryDto['sort']>,
+  (order: SortOrder) => Prisma.CertificateOrderByWithRelationInput
+> = {
+  recipientName: (recipientName) => ({ recipientName }),
+  trackName: (trackName) => ({ trackName }),
+  cohortName: (cohortName) => ({ cohortName }),
+  serial: (serial) => ({ serial }),
+  issuedAt: (issuedAt) => ({ issuedAt }),
+  status: (status) => ({ status }),
+};
+
 @Injectable()
 export class CertificatesService extends PrismaRepository {
   private readonly links: PortalLinks;
@@ -125,7 +138,7 @@ export class CertificatesService extends PrismaRepository {
       this.db.certificate.findMany({
         where: matching,
         include: certificateInclude,
-        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy(query, SORT, [{ issuedAt: 'desc' }, { id: 'desc' }]),
         skip: query.skip,
         take: query.limit,
       }),

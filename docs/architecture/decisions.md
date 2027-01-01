@@ -1331,3 +1331,18 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
 - `applicationEndAt` names the last day to apply. Applications stop when that day is over (UTC, as every cohort
   date is), not as it starts. `applicationsCloseAt` is the one place that says so, and the entry test must close
   after it.
+
+## 69. The old course register is gone
+
+- `attendance_records` was empty and unread (decision 28), so the table is dropped.
+
+## 70. Google falls back to the model before its newest
+
+- `gemini-3.8-flash` has answered 503 for long spells; `gemini-3.6-flash` did not. With
+  `AI_FALLBACK_MODEL` unset, Google now uses it once the retries on the main model run out.
+- A provider saved in Settings keeps exactly what was saved there, including no fallback.
+
+## 71. An attempt that ran out blocks only its own test
+
+- `entryTest.distributionId` on an application names the test the last attempt was made on. An
+  applicant whose time ran out can take a test given to them since.
