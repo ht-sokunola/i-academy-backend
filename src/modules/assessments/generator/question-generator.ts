@@ -1,5 +1,15 @@
-export const QUESTION_TYPES = ['multiple_choice', 'true_false'] as const;
+import { normaliseAnswer } from '../scoring';
+
+export const QUESTION_TYPES = [
+  'multiple_choice',
+  'multiple_selection',
+  'true_false',
+  'short_answer',
+] as const;
 export type QuestionType = (typeof QUESTION_TYPES)[number];
+
+/** What staff can ask for: one type, or a mixture of them all. */
+export const QUESTION_TYPE_CHOICES = [...QUESTION_TYPES, 'mixed'] as const;
 
 export const DIFFICULTIES = ['beginner', 'intermediate', 'advanced'] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
@@ -20,7 +30,7 @@ export interface GenerationSpec {
   /** A course identifier such as `comptia_a`, or a track name. */
   courseType: string;
   difficulty: string;
-  /** `multiple_choice`, `true_false` or `mixed`. */
+  /** One of `QUESTION_TYPE_CHOICES`. */
   questionType: string;
   numQuestions: number;
   candidateLevel: string | null;
@@ -41,8 +51,10 @@ export interface GeneratedQuestion {
   type: QuestionType;
   question: string;
   options: string[];
-  /** The text of the right option, exactly as it appears in `options`. */
+  /** The right answer as text: for one right option, exactly as it appears in `options`. */
   correctAnswer: string;
+  /** Every right option of a multiple selection, or every accepted form of a short answer. */
+  correctAnswers: string[];
   explanation: string;
   difficulty: string;
   topic: string;
@@ -53,7 +65,10 @@ export interface RawQuestion {
   type: string;
   question: string;
   options: string[];
-  correct_option_index: number;
+  /** Positions in `options`: one, or several for a multiple selection. */
+  correct_option_indexes: number[];
+  /** Every form of a short answer to accept. Empty for the other types. */
+  accepted_answers: string[];
   explanation: string;
   difficulty: string;
   topic: string;
@@ -99,9 +114,54 @@ function chosenTopic(label: string, topics: readonly Topic[]): string | undefine
     .sort((a, b) => b.length - a.length)[0];
 }
 
+type AnswerKey = Pick<GeneratedQuestion, 'options' | 'correctAnswer' | 'correctAnswers'>;
+
+/** Longer than this and an answer is a sentence, which cannot be compared fairly. */
+const MAX_SHORT_ANSWER_CHARS = 60;
+
+/** The options and the right answer, or null when the question could not be marked. */
+function answerKey(type: QuestionType, item: RawQuestion): AnswerKey | null {
+  if (type === 'short_answer') {
+    const accepted = item.accepted_answers.map((answer) => answer.trim()).filter(Boolean);
+    const forms = new Map<string, string>();
+    for (const answer of accepted) {
+      const form = normaliseAnswer(answer);
+      if (form && !forms.has(form)) forms.set(form, answer);
+    }
+    const answers = [...forms.values()];
+    if (!answers.length || answers.some((a) => a.length > MAX_SHORT_ANSWER_CHARS)) return null;
+    return { options: [], correctAnswer: answers[0], correctAnswers: answers };
+  }
+
+  const given = item.options.map((option) => option.trim());
+  const right = [...new Set(item.correct_option_indexes)].sort((a, b) => a - b);
+  if (right.some((index) => !given[index])) return null;
+  if (type === 'true_false') {
+    // The model lists its own two options; map its choice onto ours by meaning, not position.
+    const chosen = right.length === 1 ? given[right[0]].toLowerCase() : null;
+    const answer = TRUE_FALSE_OPTIONS.find((option) => option.toLowerCase() === chosen);
+    return answer
+      ? { options: [...TRUE_FALSE_OPTIONS], correctAnswer: answer, correctAnswers: [] }
+      : null;
+  }
+
+  const distinct = new Set(given.map((option) => option.toLowerCase()));
+  if (given.some((option) => !option) || distinct.size !== given.length) return null;
+  const answers = right.map((index) => given[index]);
+  if (type === 'multiple_choice') {
+    if (given.length !== 4 || answers.length !== 1) return null;
+    return { options: given, correctAnswer: answers[0], correctAnswers: [] };
+  }
+  // At least two right and one wrong: otherwise "select all that apply" gives the answer away.
+  if (given.length < 4 || given.length > 6) return null;
+  if (answers.length < 2 || answers.length === given.length) return null;
+  return { options: given, correctAnswer: answers.join('; '), correctAnswers: answers };
+}
+
 /**
  * Keeps only questions that can be marked: known type, a right answer that is one of the
- * options, no duplicate options and no repeated question. Throws when too few survive.
+ * options (or a short answer to compare with), no duplicate options and no repeated question.
+ * Throws when too few survive.
  */
 export function checkQuestions(
   raw: readonly RawQuestion[],
@@ -118,21 +178,8 @@ export function checkQuestions(
     if (!QUESTION_TYPES.includes(type)) continue;
     if (spec.questionType !== 'mixed' && type !== spec.questionType) continue;
 
-    const options =
-      type === 'true_false' ? [...TRUE_FALSE_OPTIONS] : item.options.map((o) => o.trim());
-    const distinct = new Set(options.map((o) => o.toLowerCase()));
-    if (options.some((o) => !o) || distinct.size !== options.length) continue;
-    if (type === 'multiple_choice' && options.length !== 4) continue;
-
-    let correctAnswer: string | undefined;
-    if (type === 'true_false') {
-      // The model lists its own two options; map its choice onto ours by meaning, not position.
-      const chosen = item.options[item.correct_option_index]?.trim().toLowerCase();
-      correctAnswer = TRUE_FALSE_OPTIONS.find((o) => o.toLowerCase() === chosen);
-    } else {
-      correctAnswer = options[item.correct_option_index];
-    }
-    if (!correctAnswer) continue;
+    const key = answerKey(type, item);
+    if (!key) continue;
 
     const label = item.topic.trim();
     const topic = spec.topics.length ? chosenTopic(label, spec.topics) : label;
@@ -143,8 +190,7 @@ export function checkQuestions(
     usable.push({
       type,
       question,
-      options,
-      correctAnswer,
+      ...key,
       explanation: item.explanation.trim(),
       difficulty: item.difficulty.trim() || spec.difficulty,
       topic: (topic || spec.courseType).slice(0, 200),

@@ -1303,3 +1303,14 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
   it cannot close earlier or allow fewer attempts.
 - **Role:** fixed for a person with a student record, and for a tutor or trainer still teaching a track
   unless the new role also teaches.
+
+## 65. Four question types, all marked against a fixed key
+
+- `multiple_choice`, `multiple_selection`, `true_false` and `short_answer`; `mixed` draws on all four.
+  No answer is judged by AI, so the same answer always gets the same mark.
+- **Multiple selection** is all or nothing: every right option and no wrong one. Part marks would reward
+  ticking everything. A generated one is kept only with four to six options, at least two right and one wrong.
+- **Short answer** is compared with a list of accepted forms written with the question. Capitals, spacing,
+  quotes, a closing full stop and number formatting do not count. Spelling does.
+- `correct_answers` holds the right options or accepted forms. `correct_answer` stays as readable text.
+  Takers receive neither.

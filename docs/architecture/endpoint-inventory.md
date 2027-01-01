@@ -677,6 +677,8 @@ signatureConfidence, typeMismatch, processedAt } | null` (the automatic reading)
     `/students` and `/applications`. Exports take the filters only.
 - **Entry test dates** (decision 63): `POST /cohorts` and `PATCH /cohorts/:id` take `entryTestStartAt` and
   `entryTestEndAt`, and cohorts return them. 400 on either field when applications open without them.
+- **Question types** (decision 65): `question_type` also takes `multiple_selection` and `short_answer`.
+  Answers to a multiple selection are a list of option texts. Staff get `correct_answers` beside `correct_answer`.
 - **Locked edits** (decision 64): 409 naming the field from `PATCH /tracks/:id`, `/cohorts/:id`,
   `/application-forms/:id`, `/users/:id/role` and `PUT /assessments/distributions/:id` when the change
   reaches into records in use. `GET /tracks/:id` adds `locks` for signed-in callers.

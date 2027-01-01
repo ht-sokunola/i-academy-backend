@@ -142,6 +142,7 @@ export class AssessmentGenerationService extends PrismaRepository {
         question: question.question,
         options: question.options,
         correctAnswer: question.correctAnswer,
+        correctAnswers: question.correctAnswers,
         explanation: question.explanation,
         difficulty: question.difficulty,
         topic: question.topic,

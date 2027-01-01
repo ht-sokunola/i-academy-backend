@@ -560,6 +560,9 @@ export function presentQuestion(question: QuestionRow) {
     question: question.question,
     options: question.options as string[],
     correct_answer: question.correctAnswer,
+    correct_answers: question.correctAnswers.length
+      ? question.correctAnswers
+      : [question.correctAnswer],
     explanation: question.explanation,
     difficulty: question.difficulty,
     topic: question.topic,

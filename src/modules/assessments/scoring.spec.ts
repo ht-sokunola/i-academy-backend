@@ -3,7 +3,7 @@ import {
   type GenerationSpec,
   type RawQuestion,
 } from './generator/question-generator';
-import { integrityScore, mark, resolveAnswer, seededShuffle } from './scoring';
+import { integrityScore, mark, normaliseAnswer, resolveAnswer, seededShuffle } from './scoring';
 
 const choice = {
   key: 'q1',
@@ -63,6 +63,58 @@ describe('marking', () => {
   });
 });
 
+describe('marking several options', () => {
+  const several = {
+    key: 'q1',
+    type: 'multiple_selection',
+    options: ['TCP', 'HTTP', 'UDP', 'FTP'],
+    correctAnswer: 'TCP; UDP',
+    correctAnswers: ['TCP', 'UDP'],
+  };
+  const right = (answer: string | string[]) => mark([several], { q1: answer }, 50).results.q1;
+
+  it('needs every right option and no wrong one, in any order', () => {
+    expect(right(['udp', 'TCP'])).toEqual({ answer: ['TCP', 'UDP'], is_correct: true });
+    expect(right(['TCP', 'TCP', 'UDP']).is_correct).toBe(true);
+    expect(right(['TCP']).is_correct).toBe(false);
+    expect(right('TCP').is_correct).toBe(false);
+    expect(right(several.options).is_correct).toBe(false);
+    expect(right([])).toEqual({ answer: null, is_correct: false });
+    expect(right(['SCTP'])).toEqual({ answer: null, is_correct: false });
+  });
+});
+
+describe('marking a typed answer', () => {
+  const short = (...accepted: string[]) => ({
+    key: 'q1',
+    type: 'short_answer',
+    options: [],
+    correctAnswer: accepted[0],
+    correctAnswers: accepted,
+  });
+  const right = (question: ReturnType<typeof short>, answer: string) =>
+    mark([question], { q1: answer }, 50).results.q1.is_correct;
+
+  it('ignores how an answer is written, not what it says', () => {
+    const dns = short('DNS', 'Domain Name System');
+    for (const answer of ['dns', ' DNS. ', '"DNS"', 'domain  name system']) {
+      expect(right(dns, answer)).toBe(true);
+    }
+    for (const answer of ['', ' ', 'DNS server', 'DHCP', 'D'])
+      expect(right(dns, answer)).toBe(false);
+  });
+
+  it('reads a number however it is written', () => {
+    for (const answer of ['1024', '1,024', '1024.0'])
+      expect(right(short('1024'), answer)).toBe(true);
+    for (const answer of ['1025', '10,24', '1024 MB'])
+      expect(right(short('1024'), answer)).toBe(false);
+    // A leading zero matters in a code or a binary number.
+    expect(right(short('0101'), '101')).toBe(false);
+    expect(normaliseAnswer('192.168.1.1')).toBe('192.168.1.1');
+  });
+});
+
 describe('proctoring', () => {
   it('takes ten points per violation and stops at zero', () => {
     expect(integrityScore(0)).toBe(100);
@@ -100,7 +152,8 @@ describe('checking generated questions', () => {
     type: 'multiple_choice',
     question: 'Which protocol is connectionless?',
     options: ['TCP', 'UDP', 'ICMP', 'ARP'],
-    correct_option_index: 1,
+    correct_option_indexes: [1],
+    accepted_answers: [],
     explanation: 'UDP sends datagrams without a handshake.',
     difficulty: 'beginner',
     topic: 'Networking',
@@ -115,7 +168,7 @@ describe('checking generated questions', () => {
           type: 'true_false',
           question: 'A firewall encrypts traffic.',
           options: ['False', 'True'],
-          correct_option_index: 0,
+          correct_option_indexes: [0],
         }),
       ],
       spec,
@@ -131,12 +184,50 @@ describe('checking generated questions', () => {
     const bad = [
       raw(),
       raw({ question: 'which protocol is connectionless?' }),
-      raw({ question: 'Out of range?', correct_option_index: 7 }),
+      raw({ question: 'Out of range?', correct_option_indexes: [7] }),
       raw({ question: 'Three options?', options: ['A', 'B', 'C'] }),
       raw({ question: 'Repeated option?', options: ['A', 'a', 'B', 'C'] }),
     ];
     expect(() => checkQuestions(bad, spec)).toThrow('Only 1 of 2');
     expect(checkQuestions(bad, { ...spec, numQuestions: 1 })).toHaveLength(1);
+  });
+
+  it('keeps a multiple selection with two or more right options and at least one wrong', () => {
+    const select = (indexes: number[], question: string) =>
+      raw({ type: 'multiple_selection', question, correct_option_indexes: indexes });
+    const kept = checkQuestions(
+      [
+        select([2, 0], 'Two?'),
+        select([1], 'One?'),
+        select([0, 1, 2, 3], 'All?'),
+        select([0, 9], 'Out?'),
+      ],
+      { ...spec, numQuestions: 1 },
+    );
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ correctAnswer: 'TCP; ICMP', correctAnswers: ['TCP', 'ICMP'] });
+  });
+
+  it('keeps a short answer that is short, with each accepted form once', () => {
+    const short = (accepted_answers: string[], question: string) =>
+      raw({
+        type: 'short_answer',
+        question,
+        options: [],
+        correct_option_indexes: [],
+        accepted_answers,
+      });
+    const kept = checkQuestions(
+      [
+        short(['DNS', 'Domain Name System', 'dns'], 'Which service?'),
+        short([], 'No answer?'),
+        short(['x'.repeat(61)], 'An essay?'),
+      ],
+      { ...spec, numQuestions: 1 },
+    );
+    expect(kept).toHaveLength(1);
+    expect(kept[0].options).toEqual([]);
+    expect(kept[0].correctAnswers).toEqual(['DNS', 'Domain Name System']);
   });
 
   it('keeps only the type that was asked for', () => {

@@ -191,7 +191,7 @@ export const envValidationSchema = Joi.object({
     .valid('beginner', 'intermediate', 'advanced')
     .default('beginner'),
   ASSESSMENT_AUTOGEN_QUESTION_TYPE: Joi.string()
-    .valid('multiple_choice', 'true_false', 'mixed')
+    .valid('multiple_choice', 'multiple_selection', 'true_false', 'short_answer', 'mixed')
     .default('multiple_choice'),
   ASSESSMENT_AUTOGEN_TIME_LIMIT_MINUTES: Joi.number().integer().min(1).max(600).default(30),
   ASSESSMENT_AUTOGEN_PASSING_SCORE: Joi.number().integer().min(0).max(100).default(50),

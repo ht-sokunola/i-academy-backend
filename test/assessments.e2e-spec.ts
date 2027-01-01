@@ -791,6 +791,63 @@ describe('Assessments', () => {
       await api().get(`/api/v1/assessments/${assessmentId}/scores`).set(as(admin)).expect(200);
     });
 
+    it('marks several options and typed answers against a fixed key', async () => {
+      // One of each type, in the order the sample generator goes through them.
+      const assessmentId = await generated({ question_type: 'mixed' });
+      const learner = await student();
+      const distributionId = await published(assessmentId);
+      const start = await api()
+        .post('/api/v1/assessments/sessions/start')
+        .set(as(learner))
+        .send({ distribution_id: distributionId })
+        .expect(200);
+      const { session_id: sessionId, questions } = start.body.data;
+      expect(
+        ['q1', 'q2', 'q3', 'q4'].map(
+          (key) => (questions as Record<string, { type: string }>)[key].type,
+        ),
+      ).toEqual(['multiple_choice', 'multiple_selection', 'true_false', 'short_answer']);
+      expect(questions.q4.options).toEqual([]);
+      // Neither the key nor an accepted answer reaches the taker.
+      expect(JSON.stringify(start.body)).not.toMatch(/correct_answer|Answer 4|Reply 4/);
+
+      const save = (answers: object) =>
+        api()
+          .put(`/api/v1/assessments/sessions/${sessionId}/answers`)
+          .set(as(learner))
+          .send({ answers });
+      await save({ q2: ['Option A2', 7] }).expect(400);
+      await save({ q2: Array.from({ length: 21 }, () => 'x') }).expect(400);
+      await save({ q2: ['Option A2'], q4: 'first try' }).expect(200);
+      await api()
+        .post(`/api/v1/assessments/sessions/${sessionId}/submit`)
+        .set(as(learner))
+        .send({ answers: { q1: [], q2: ['Option C2', 'Option A2'], q3: false, q4: ' reply  4. ' } })
+        .expect(200);
+
+      const detail = await api()
+        .get(`/api/v1/assessments/${assessmentId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(detail.body.data.scores[0]).toMatchObject({
+        correct_answers: 3,
+        detailed_results: {
+          q1: { user_answer: null, is_correct: false },
+          q2: {
+            user_answer: ['Option A2', 'Option C2'],
+            correct_answers: ['Option A2', 'Option C2'],
+            is_correct: true,
+          },
+          q3: { user_answer: 'False', is_correct: true },
+          q4: {
+            user_answer: 'reply  4.',
+            correct_answers: ['Answer 4', 'Reply 4'],
+            is_correct: true,
+          },
+        },
+      });
+    });
+
     it('starts, saves, resumes, submits and is marked', async () => {
       const assessmentId = await generated();
       const learner = await student();

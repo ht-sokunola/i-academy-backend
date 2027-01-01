@@ -1,6 +1,7 @@
 /** Pure marking and proctoring maths: no database, no clock. */
 
-export type AnswerValue = string | boolean;
+/** An option or typed words, true or false, or every option chosen. */
+export type AnswerValue = string | boolean | string[];
 export type AnswerMap = Record<string, AnswerValue>;
 
 export interface MarkableQuestion {
@@ -8,10 +9,12 @@ export interface MarkableQuestion {
   type: string;
   options: string[];
   correctAnswer: string;
+  /** Every right option of a multiple selection, or every accepted form of a short answer. */
+  correctAnswers?: string[];
 }
 
 export interface QuestionResult {
-  answer: string | null;
+  answer: string | string[] | null;
   is_correct: boolean;
 }
 
@@ -27,6 +30,29 @@ export interface Marked {
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
+ * A short answer as it is compared: capitals, spacing, quotes around it and a closing full stop
+ * do not count, and a number is the same however it is written ("1,000", "1000.0").
+ */
+export function normaliseAnswer(text: string): string {
+  const plain = text
+    .normalize('NFKC')
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(["'`])(.*)\1$/, '$2')
+    .replace(/([^.])\.$/, '$1')
+    .trim()
+    .toLowerCase();
+  const isNumber = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/.test(plain);
+  // Past fifteen digits two different numbers can read as the same one, and a leading zero means
+  // something in a code or a binary number.
+  return isNumber && plain.length <= 15 && !/^[+-]?0\d/.test(plain)
+    ? String(Number(plain.replace(/,/g, '')))
+    : plain;
+}
+
+/**
  * The option a submitted value points at, or null when it points at none. The screens send the
  * option's text; a boolean (true/false questions) and a bare letter ("B") are also accepted.
  */
@@ -34,7 +60,7 @@ export function resolveAnswer(
   question: MarkableQuestion,
   value: AnswerValue | undefined,
 ): string | null {
-  if (value === undefined) return null;
+  if (value === undefined || Array.isArray(value)) return null;
   const text = typeof value === 'boolean' ? (value ? 'True' : 'False') : value.trim();
   if (!text) return null;
 
@@ -47,6 +73,36 @@ export function resolveAnswer(
   return null;
 }
 
+/** True when the answer says something: a cleared answer is sent as empty text or an empty list. */
+export const isGiven = (value: AnswerValue | undefined): boolean =>
+  typeof value === 'boolean' || (Array.isArray(value) ? value.length > 0 : !!value?.trim());
+
+function markOne(question: MarkableQuestion, value: AnswerValue | undefined): QuestionResult {
+  if (question.type === 'short_answer') {
+    if (typeof value !== 'string' || !isGiven(value)) return { answer: null, is_correct: false };
+    const given = normaliseAnswer(value);
+    const accepted = question.correctAnswers ?? [];
+    return {
+      answer: value.trim(),
+      is_correct: accepted.some((answer) => normaliseAnswer(answer) === given),
+    };
+  }
+  if (question.type === 'multiple_selection') {
+    const chosen = (Array.isArray(value) ? value : [value])
+      .map((item) => (typeof item === 'string' ? item : ''))
+      .flatMap((item) => question.options.find((option) => same(option, item)) ?? []);
+    const given = new Set(chosen);
+    const right = question.correctAnswers ?? [];
+    return {
+      answer: given.size ? question.options.filter((option) => given.has(option)) : null,
+      // All of the right ones and none of the wrong: picking everything earns nothing.
+      is_correct: given.size === right.length && right.every((option) => given.has(option)),
+    };
+  }
+  const answer = resolveAnswer(question, value);
+  return { answer, is_correct: answer !== null && same(answer, question.correctAnswer) };
+}
+
 /** Marks the questions the session was given, in its order. Unanswered counts as wrong. */
 export function mark(
   questions: readonly MarkableQuestion[],
@@ -56,10 +112,9 @@ export function mark(
   const results: Record<string, QuestionResult> = {};
   let correct = 0;
   for (const question of questions) {
-    const answer = resolveAnswer(question, answers[question.key]);
-    const isCorrect = answer !== null && same(answer, question.correctAnswer);
-    if (isCorrect) correct += 1;
-    results[question.key] = { answer, is_correct: isCorrect };
+    const result = markOne(question, answers[question.key]);
+    if (result.is_correct) correct += 1;
+    results[question.key] = result;
   }
   const total = questions.length;
   const scorePercentage = total === 0 ? 0 : round2((correct / total) * 100);

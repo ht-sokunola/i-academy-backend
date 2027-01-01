@@ -26,6 +26,7 @@ import {
 import { NormalizeEmail, PlainText } from '../../common/transformers';
 import { AssessmentAssignmentStatus, AssessmentTargetType } from '../../generated/prisma/enums';
 import { DIFFICULTIES } from './generator/question-generator';
+import { QUESTION_TYPE_CHOICES } from './generator/question-generator';
 
 /**
  * The assessment screens were written against an outside service that used snake_case and its
@@ -166,8 +167,8 @@ export class GenerateAssessmentDto {
   @IsIn(DIFFICULTIES, { message: 'Choose a difficulty.' })
   difficulty!: string;
 
-  @ApiProperty({ enum: ['multiple_choice', 'true_false', 'mixed'] })
-  @IsIn(['multiple_choice', 'true_false', 'mixed'], { message: 'Choose a question type.' })
+  @ApiProperty({ enum: QUESTION_TYPE_CHOICES })
+  @IsIn(QUESTION_TYPE_CHOICES, { message: 'Choose a question type.' })
   question_type!: string;
 
   /** A test for enrolled students. An entry test is sized by its two sections instead. */
@@ -421,8 +422,14 @@ export class StartSessionDto {
 export class SaveAnswersDto {
   @ApiProperty({
     type: 'object',
-    additionalProperties: { oneOf: [{ type: 'string' }, { type: 'boolean' }] },
-    example: { q1: 'Option text', q2: true },
+    additionalProperties: {
+      oneOf: [
+        { type: 'string' },
+        { type: 'boolean' },
+        { type: 'array', items: { type: 'string' } },
+      ],
+    },
+    example: { q1: 'Option text', q2: true, q3: ['First option', 'Third option'] },
   })
   @IsObject({ message: 'Send the answers as an object keyed by question.' })
   answers!: Record<string, unknown>;
@@ -431,7 +438,13 @@ export class SaveAnswersDto {
 export class SubmitSessionDto {
   @ApiPropertyOptional({
     type: 'object',
-    additionalProperties: { oneOf: [{ type: 'string' }, { type: 'boolean' }] },
+    additionalProperties: {
+      oneOf: [
+        { type: 'string' },
+        { type: 'boolean' },
+        { type: 'array', items: { type: 'string' } },
+      ],
+    },
   })
   @IsOptional()
   @IsObject({ message: 'Send the answers as an object keyed by question.' })

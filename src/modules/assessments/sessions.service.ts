@@ -27,6 +27,7 @@ import { APPLICATION_VARIANT, DistributionsService } from './distributions.servi
 import { isAssessmentEligible, NOT_ASSESSMENT_ELIGIBLE } from './eligibility';
 import {
   type AnswerMap,
+  isGiven,
   integrityScore,
   isViolation,
   mark,
@@ -39,6 +40,8 @@ export const SUBMIT_GRACE_MS = 60_000;
 const MAX_EVENTS_PER_SESSION = 2000;
 const MAX_EVENT_DATA_CHARS = 4000;
 const MAX_ANSWER_CHARS = 2000;
+/** More options than any question has. */
+const MAX_CHOICES = 20;
 const SWEEP_BATCH = 200;
 
 const OPEN: AssessmentSessionStatus[] = [
@@ -450,6 +453,7 @@ export class SessionsService extends PrismaRepository {
         type: row.type,
         options: row.options as string[],
         correctAnswer: row.correctAnswer,
+        correctAnswers: row.correctAnswers,
       }));
     const marked = mark(questions, answers, session.distribution.passingScore);
 
@@ -744,7 +748,7 @@ export class SessionsService extends PrismaRepository {
     if (!session || !OPEN.includes(session.status)) return 'unchanged';
 
     const saved = session.answers as AnswerMap;
-    if (Object.keys(saved).length > 0) {
+    if (Object.values(saved).some(isGiven)) {
       await this.markAttempt(session, saved, true);
       return 'marked';
     }
@@ -882,7 +886,7 @@ export class SessionsService extends PrismaRepository {
   }
 }
 
-/** Only this session's questions, each answered with text or a boolean. */
+/** Only this session's questions, each answered with text, a boolean or a list of options. */
 function checkAnswers(answers: Record<string, unknown>, session: SessionRow): AnswerMap {
   const known = new Set(session.questionOrder);
   const checked: AnswerMap = {};
@@ -895,7 +899,17 @@ function checkAnswers(answers: Record<string, unknown>, session: SessionRow): An
     }
     if (typeof value === 'boolean') checked[key] = value;
     else if (typeof value === 'string' && value.length <= MAX_ANSWER_CHARS) checked[key] = value;
-    else throw DomainError.validation('answers', 'Each answer must be text or true/false.');
+    else if (
+      Array.isArray(value) &&
+      value.length <= MAX_CHOICES &&
+      value.every((v): v is string => typeof v === 'string' && v.length <= MAX_ANSWER_CHARS)
+    )
+      checked[key] = value;
+    else
+      throw DomainError.validation(
+        'answers',
+        'Each answer must be text, true/false or a list of options.',
+      );
   }
   return checked;
 }
@@ -942,7 +956,8 @@ function presentStarted(
               type: question.type,
               question: question.question,
               options:
-                distribution.shuffleOptions && question.type === 'multiple_choice'
+                distribution.shuffleOptions &&
+                (question.type === 'multiple_choice' || question.type === 'multiple_selection')
                   ? seededShuffle(options, `${session.id}:${key}`)
                   : options,
               difficulty: question.difficulty,

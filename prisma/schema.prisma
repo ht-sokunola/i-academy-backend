@@ -822,21 +822,23 @@ model Assessment {
 }
 
 model AssessmentQuestion {
-  id            String  @id @db.Uuid
-  assessmentId  String  @map("assessment_id") @db.Uuid
+  id             String   @id @db.Uuid
+  assessmentId   String   @map("assessment_id") @db.Uuid
   /// The key the frontend uses in answer maps: "q1", "q2", …
-  key           String  @db.VarChar(20)
-  position      Int
-  type          String  @db.VarChar(40)
-  question      String
-  options       Json
-  /// The text of the right option, exactly as it appears in `options`.
-  correctAnswer String  @map("correct_answer")
-  explanation   String
-  difficulty    String  @db.VarChar(40)
-  topic         String  @db.VarChar(200)
+  key            String   @db.VarChar(20)
+  position       Int
+  type           String   @db.VarChar(40)
+  question       String
+  options        Json
+  /// The right answer as text: for one right option, exactly as it appears in `options`.
+  correctAnswer  String   @map("correct_answer")
+  /// Every right option of a multiple selection, or every accepted form of a short answer.
+  correctAnswers String[] @default([]) @map("correct_answers")
+  explanation    String
+  difficulty     String   @db.VarChar(40)
+  topic          String   @db.VarChar(200)
   /// "track_knowledge" or "aptitude" in an entry test; null in a test without sections.
-  section       String? @db.VarChar(40)
+  section        String?  @db.VarChar(40)
 
   assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
 
