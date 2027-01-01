@@ -29,7 +29,10 @@ export function sortedBy<K extends string, O>(
   columns: Record<K, (order: SortOrder) => O>,
   then: O[],
 ): O[] {
-  return query.sort ? [columns[query.sort](query.order), ...then] : then;
+  // The DTO already limits `sort` to the named fields; this holds even if one forgets to.
+  if (!query.sort || !Object.hasOwn(columns, query.sort)) return then;
+  const column = columns[query.sort];
+  return typeof column === 'function' ? [column(query.order), ...then] : then;
 }
 
 /** For a column that can be empty: rows without a value come last in either direction. */
