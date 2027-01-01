@@ -1276,3 +1276,30 @@ skips a name that is already taken.
 Finished and archived records are rows of the same list, found with `?status=`. Lists that take
 `?sort=&order=` name the columns they allow (400 on any other) and always end on a unique column, so
 pages never repeat or skip a row.
+
+## 63. Entry tests have their own opening and closing time
+
+- A cohort carries `entryTestStartAt` and `entryTestEndAt`. Both are needed to open applications, and
+  the test closes after applications do, so the last applicants can sit it.
+- Changing them moves the tests the portal has already given out, and a later closing time reopens one
+  that had closed and lets its reminder go out again. Tests a person made or closed keep their dates.
+- Once the closing time passes, no new test is written for that cohort.
+- Cohorts saved before this keep the old rule (application window, else run dates) until dates are set.
+
+## 64. An edit is refused when something people have already done depends on it
+
+Each refusal is a 409 naming the field. Sending back an unchanged value is never refused.
+
+- **Syllabus:** while a cohort is running on the track, items it has covered, or that one of its track
+  tests or completed milestones names, cannot be reworded, moved or removed. Nothing records what has
+  been taught, so "covered" is worked out: the items in order, spread evenly over the cohort's dates,
+  counting finished ones only. Later items stay open. `GET /tracks/:id` returns `locks` to staff.
+- **Track:** no rename while a cohort is running on it, and it stays active while a running or upcoming
+  cohort uses it.
+- **Cohort:** a completed one is a record. A running one keeps its start date. Once people have applied
+  the form stays, and once the entry test has opened it can only close later.
+- **Application form:** answered fields keep their label, type and options; more may be added.
+- **Test given out:** once someone has started, the time limit, pass mark and proctoring are fixed, and
+  it cannot close earlier or allow fewer attempts.
+- **Role:** fixed for a person with a student record, and for a tutor or trainer still teaching a track
+  unless the new role also teaches.

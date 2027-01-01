@@ -151,7 +151,7 @@ describe('Entry tests for active cohorts', () => {
     expect((await cohort({ entryAptitudeQuestions: 0 })).status).toBe(400);
   });
 
-  it('follows the application window and covers a track added later', async () => {
+  it('follows the entry test dates and covers a track added later', async () => {
     const form = await ctx.prisma.applicationForm.create({ data: { name: 'Apply', fields: [] } });
     const id = (
       await cohort({
@@ -160,6 +160,8 @@ describe('Entry tests for active cohorts', () => {
         acceptingApplications: true,
         applicationStartAt: '2027-01-10T00:00:00Z',
         applicationEndAt: '2027-02-10T00:00:00Z',
+        entryTestStartAt: '2027-01-25T08:00:00Z',
+        entryTestEndAt: '2027-02-14T17:30:00Z',
       }).expect(201)
     ).body.data.id as string;
     await provisioning.provisionCohort(id);
@@ -167,8 +169,8 @@ describe('Entry tests for active cohorts', () => {
     await provisioning.provisionCohort(id);
     const first = (await distributions(id)).body.data.distributions[0];
     expect(first).toMatchObject({
-      available_from: '2027-01-10T00:00:00.000Z',
-      available_until: '2027-02-10T00:00:00.000Z',
+      available_from: '2027-01-25T08:00:00.000Z',
+      available_until: '2027-02-14T17:30:00.000Z',
     });
 
     await api()
@@ -184,6 +186,38 @@ describe('Entry tests for active cohorts', () => {
     });
   });
 
+  it('moves a published test with the dates, and never writes one after they pass', async () => {
+    const id = (
+      await cohort({
+        tracks: [cyber],
+        entryTestStartAt: '2027-01-20T08:00:00Z',
+        entryTestEndAt: '2027-01-25T17:00:00Z',
+      }).expect(201)
+    ).body.data.id as string;
+    await provisioning.provisionCohort(id);
+    await runGenerations();
+    await provisioning.provisionCohort(id);
+
+    ctx.clock.set('2027-01-26T09:00:00+01:00');
+    expect(await provisioning.provisionCohort(id)).toEqual([]);
+    expect(await ctx.prisma.assessment.count()).toBe(1);
+
+    admin = await createUser(ctx, Role.ADMIN);
+    await api()
+      .patch(`/api/v1/cohorts/${id}`)
+      .set(auth(admin.token))
+      .send({ entryTestEndAt: '2027-01-30T17:00:00Z' })
+      .expect(200);
+    expect((await distributions(id)).body.data.distributions).toEqual([
+      expect.objectContaining({
+        status: 'ACTIVE',
+        available_from: '2027-01-20T08:00:00.000Z',
+        available_until: '2027-01-30T17:00:00.000Z',
+      }),
+    ]);
+    expect(actions(await provisioning.provisionCohort(id))).toEqual({ Cybersecurity: 'open' });
+  });
+
   it('writes them for an upcoming cohort that takes applications', async () => {
     const form = await ctx.prisma.applicationForm.create({ data: { name: 'Apply', fields: [] } });
     const id = (
@@ -194,6 +228,8 @@ describe('Entry tests for active cohorts', () => {
         applicationFormId: form.id,
         applicationStartAt: '2027-01-10',
         applicationEndAt: '2027-02-10',
+        entryTestStartAt: '2027-01-25T08:00:00Z',
+        entryTestEndAt: '2027-02-14T17:30:00Z',
       }).expect(201)
     ).body.data.id as string;
     expect(actions(await provisioning.provisionCohort(id))).toEqual({

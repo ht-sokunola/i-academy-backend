@@ -197,6 +197,15 @@ export class UsersRepository extends PrismaRepository {
     ];
   }
 
+  /** What hangs on someone's role: a student record, and how many tracks they teach. */
+  async roleUse(id: string): Promise<{ student: boolean; teaches: number }> {
+    const [students, teaches] = await Promise.all([
+      this.db.student.count({ where: { userId: id } }),
+      this.db.trackTutor.count({ where: { tutor: { userId: id } } }),
+    ]);
+    return { student: students > 0, teaches };
+  }
+
   /** Removes the account and its own details. Answers with the stored files left to delete. */
   async erase(id: string): Promise<string[]> {
     const [documents, profile] = await Promise.all([

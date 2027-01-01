@@ -1,13 +1,24 @@
-import { Injectable } from '@nestjs/common';
-import { Transactional } from '@nestjs-cls/transactional';
+import { Inject, Injectable } from '@nestjs/common';
+import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
+import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { pagination } from '../../common/dto/pagination.dto';
 import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { assertUnused, stillActive } from '../../common/errors/in-use';
+import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
+import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
-import { CohortStatus, StudentStatus, TrackStatus } from '../../generated/prisma/enums';
+import {
+  AssessmentStatus,
+  CohortStatus,
+  ProgressStatus,
+  StudentStatus,
+  TrackStatus,
+} from '../../generated/prisma/enums';
+import { APPLICATION_VARIANT } from '../assessments/variant';
+import { brokenLock, lockedItems, type TrackLocks } from './track-locks';
 import type {
   AddTutorsDto,
   ReplaceTutorsDto,
@@ -49,6 +60,13 @@ const SORT: Record<Sort, (order: SortOrder) => Prisma.TrackOrderByWithRelationIn
 
 @Injectable()
 export class TracksService extends PrismaRepository {
+  constructor(
+    txHost: TransactionHost<TransactionalAdapterPrisma<PrismaService>>,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {
+    super(txHost);
+  }
+
   /** Anyone may browse the tracks on offer; drafts, retired tracks and tutors need a sign-in. */
   async list(query: ListTracksQueryDto, signedIn: boolean) {
     const where: Prisma.TrackWhereInput = {
@@ -86,7 +104,8 @@ export class TracksService extends PrismaRepository {
   async get(id: string, signedIn: boolean): Promise<TrackDto> {
     const track = await this.db.track.findUnique({ where: { id }, include });
     if (!track || (!signedIn && track.status !== TrackStatus.ACTIVE)) throw notFound();
-    return present(track, signedIn);
+    const shown = present(track, signedIn);
+    return signedIn ? { ...shown, locks: await this.locksOn(track) } : shown;
   }
 
   async create(input: CreateTrackDto): Promise<TrackDto> {
@@ -104,8 +123,9 @@ export class TracksService extends PrismaRepository {
     return present(track, true);
   }
 
+  @Transactional()
   async update(id: string, input: UpdateTrackDto): Promise<TrackDto> {
-    await this.require(id);
+    await this.assertEditable(id, input);
     if (input.syllabus) assertUniqueTitles(input.syllabus);
     if (input.name !== undefined) await this.assertNameFree(input.name, id);
     const track = await this.db.track.update({
@@ -119,6 +139,85 @@ export class TracksService extends PrismaRepository {
       include,
     });
     return present(track, true);
+  }
+
+  /** What the cohorts on this track already depend on. */
+  private async locksOn(track: {
+    id: string;
+    status: TrackStatus;
+    syllabus: Prisma.JsonValue;
+  }): Promise<TrackLocks> {
+    const syllabus = track.syllabus as unknown as SyllabusItemDto[];
+    const cohorts = await this.db.cohort.findMany({
+      where: {
+        status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] },
+        tracks: { some: { trackId: track.id } },
+      },
+      select: { id: true, status: true, startDate: true, endDate: true },
+    });
+    const running = cohorts.filter((cohort) => cohort.status === CohortStatus.ACTIVE);
+    const cohortId = { in: running.map((cohort) => cohort.id) };
+    const [tests, milestones] = running.length
+      ? await Promise.all([
+          this.db.assessment.findMany({
+            where: {
+              trackId: track.id,
+              cohortId,
+              // An entry test is not about what the cohort has been taught.
+              variant: { not: APPLICATION_VARIANT },
+              status: { not: AssessmentStatus.FAILED },
+            },
+            select: { focusAreas: true },
+          }),
+          this.db.progressSnapshot.findMany({
+            where: {
+              status: ProgressStatus.COMPLETED,
+              enrollment: { student: { trackId: track.id, cohortId } },
+            },
+            distinct: ['milestone'],
+            select: { milestone: true },
+          }),
+        ])
+      : [[], []];
+    const used = [
+      ...tests.flatMap((test) => test.focusAreas),
+      ...milestones.map((row) => row.milestone),
+    ];
+    return {
+      name: running.length > 0,
+      status: track.status === TrackStatus.ACTIVE && cohorts.length > 0,
+      syllabus: lockedItems(syllabus, running, used, this.clock.now()),
+    };
+  }
+
+  private async assertEditable(id: string, input: UpdateTrackDto): Promise<void> {
+    const track = await this.db.track.findUnique({
+      where: { id },
+      select: { id: true, name: true, status: true, syllabus: true },
+    });
+    if (!track) throw notFound();
+    const locks = await this.locksOn(track);
+    const refuse = (field: string, message: string) =>
+      DomainError.conflict(ErrorCode.CONFLICT, message, field);
+
+    if (locks.name && input.name !== undefined && input.name !== track.name) {
+      throw refuse('name', 'A track can’t be renamed while a cohort is running on it.');
+    }
+    if (locks.status && input.status !== undefined && input.status !== track.status) {
+      throw refuse(
+        'status',
+        'This track must stay active while a running or upcoming cohort uses it.',
+      );
+    }
+    const broken =
+      input.syllabus &&
+      brokenLock(track.syllabus as unknown as SyllabusItemDto[], locks.syllabus, input.syllabus);
+    if (broken) {
+      throw refuse(
+        'syllabus',
+        `“${broken.title}” can’t be changed, moved or removed: the running cohort has covered it or been tested on it.`,
+      );
+    }
   }
 
   /** Adds tutors to the track; a tutor already on it keeps their place and gets the new role. */

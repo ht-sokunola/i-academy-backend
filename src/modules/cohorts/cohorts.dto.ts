@@ -165,6 +165,24 @@ export class CreateCohortDto {
   @IsDate()
   applicationEndAt?: Date;
 
+  @ApiPropertyOptional({
+    format: 'date-time',
+    description: 'When the entry tests open. Required to open applications',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestStartAt?: Date;
+
+  @ApiPropertyOptional({
+    format: 'date-time',
+    description: 'When the entry tests close: after applications do',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestEndAt?: Date;
+
   @ApiPropertyOptional({ default: false })
   @IsOptional()
   @IsBoolean()
@@ -272,6 +290,26 @@ export class UpdateCohortDto {
   @IsDate()
   applicationEndAt?: Date | null;
 
+  @ApiPropertyOptional({
+    format: 'date-time',
+    nullable: true,
+    description: 'When the entry tests open. Required to open applications',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestStartAt?: Date | null;
+
+  @ApiPropertyOptional({
+    format: 'date-time',
+    nullable: true,
+    description: 'When the entry tests close: after applications do',
+  })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  entryTestEndAt?: Date | null;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()
@@ -346,6 +384,10 @@ export class CohortDto {
   applicationStartAt!: string | null;
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   applicationEndAt!: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  entryTestStartAt!: string | null;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  entryTestEndAt!: string | null;
   @ApiPropertyOptional({ description: 'Enrolled students. Staff of the cohort only' })
   students?: number;
   @ApiPropertyOptional({ description: 'Applications received. Staff of the cohort only' })

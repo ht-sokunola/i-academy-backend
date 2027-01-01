@@ -212,6 +212,14 @@ export class CohortsService extends PrismaRepository {
       endAt: input.applicationEndAt ?? null,
       tracks: input.tracks?.length ?? 0,
     });
+    this.assertEntryTestWindow(
+      {
+        from: input.entryTestStartAt ?? null,
+        until: input.entryTestEndAt ?? null,
+        applicationsEnd: input.applicationEndAt ?? null,
+      },
+      input.acceptingApplications ?? false,
+    );
     const trackIds = input.tracks ?? [];
     await this.assertTracksExist(trackIds);
     if (status === CohortStatus.ACTIVE) {
@@ -239,6 +247,8 @@ export class CohortsService extends PrismaRepository {
         acceptingApplications: input.acceptingApplications ?? false,
         applicationStartAt: input.applicationStartAt ?? null,
         applicationEndAt: input.applicationEndAt ?? null,
+        entryTestStartAt: input.entryTestStartAt ?? null,
+        entryTestEndAt: input.entryTestEndAt ?? null,
         applicationFormId: input.applicationFormId ?? null,
         tracks: { create: trackIds.map((trackId) => ({ trackId })) },
       },
@@ -265,10 +275,11 @@ export class CohortsService extends PrismaRepository {
       include: {
         applicationForm: { select: { isActive: true } },
         tracks: { select: { trackId: true } },
-        _count: { select: { students: true } },
+        _count: { select: { students: true, applications: true } },
       },
     });
     if (!existing) throw notFound();
+    this.assertEditable(existing, input);
 
     const status = input.status ?? existing.status;
     // Bringing its end date forward, or moving it to any other status, ends it early just the same.
@@ -303,6 +314,24 @@ export class CohortsService extends PrismaRepository {
       endAt: pick(input.applicationEndAt, existing.applicationEndAt),
       tracks: (input.tracks ?? existing.tracks).length,
     });
+    const testWindow = {
+      from: pick(input.entryTestStartAt, existing.entryTestStartAt),
+      until: pick(input.entryTestEndAt, existing.entryTestEndAt),
+    };
+    const windowMoved =
+      !sameTime(testWindow.from, existing.entryTestStartAt) ||
+      !sameTime(testWindow.until, existing.entryTestEndAt);
+    const opening = accepting && !existing.acceptingApplications;
+    // A cohort from before these dates existed can still have its other details changed.
+    if (windowMoved || opening || input.applicationEndAt !== undefined) {
+      this.assertEntryTestWindow(
+        {
+          ...testWindow,
+          applicationsEnd: pick(input.applicationEndAt, existing.applicationEndAt),
+        },
+        accepting && (windowMoved || opening),
+      );
+    }
 
     const activating = status === CohortStatus.ACTIVE && existing.status !== CohortStatus.ACTIVE;
     if (activating) {
@@ -339,16 +368,22 @@ export class CohortsService extends PrismaRepository {
         acceptingApplications: accepting,
         applicationStartAt: input.applicationStartAt,
         applicationEndAt: input.applicationEndAt,
+        entryTestStartAt: input.entryTestStartAt,
+        entryTestEndAt: input.entryTestEndAt,
         applicationFormId: input.applicationFormId,
       },
       include,
     });
+    if (windowMoved && testWindow.from && testWindow.until) {
+      await this.provisioning.moveWindow(id, { from: testWindow.from, until: testWindow.until });
+    }
     return {
       cohort: present(cohort, true),
       // When it first needs entry tests, and when its tracks change after that: a new track
-      // needs its own.
+      // needs its own. New dates may reopen a test that had closed before it was ever written.
       provision:
-        needsEntryTests(changed) && (!needsEntryTests(existing) || input.tracks !== undefined),
+        needsEntryTests(changed) &&
+        (!needsEntryTests(existing) || input.tracks !== undefined || windowMoved),
     };
   }
 
@@ -405,6 +440,87 @@ export class CohortsService extends PrismaRepository {
         'applicationEndAt',
         'The closing date for applications has already passed.',
       );
+    }
+  }
+
+  /** Refuses changes that would rewrite what students or applicants have already been through. */
+  private assertEditable(
+    existing: {
+      status: CohortStatus;
+      startDate: Date;
+      applicationFormId: string | null;
+      acceptingApplications: boolean;
+      entryTestStartAt: Date | null;
+      entryTestEndAt: Date | null;
+      _count: { students: number; applications: number };
+    },
+    input: UpdateCohortDto,
+  ): void {
+    const now = this.clock.now();
+    const refuse = (field: string, message: string) =>
+      DomainError.conflict(ErrorCode.CONFLICT, message, field);
+
+    if (
+      existing.status === CohortStatus.COMPLETED &&
+      (input.status ?? existing.status) === CohortStatus.COMPLETED
+    ) {
+      throw refuse('status', 'A completed cohort is a record and can’t be changed.');
+    }
+    const begun = existing.status === CohortStatus.ACTIVE && existing.startDate <= now;
+    if (begun && input.startDate && !sameTime(input.startDate, existing.startDate)) {
+      throw refuse('startDate', 'This cohort has already started, so its start date is fixed.');
+    }
+    if (!existing._count.applications) return;
+    if (
+      existing.applicationFormId &&
+      input.applicationFormId !== undefined &&
+      input.applicationFormId !== existing.applicationFormId
+    ) {
+      throw refuse(
+        'applicationFormId',
+        'People have already applied with this form, so it can’t be replaced.',
+      );
+    }
+    const { entryTestStartAt: opens, entryTestEndAt: closes } = existing;
+    if (!needsEntryTests(existing) || !opens || !closes || opens > now) return;
+    if (input.entryTestStartAt !== undefined && !sameTime(input.entryTestStartAt, opens)) {
+      throw refuse('entryTestStartAt', 'The entry test has already opened.');
+    }
+    if (
+      input.entryTestEndAt !== undefined &&
+      (!input.entryTestEndAt || input.entryTestEndAt < closes)
+    ) {
+      throw refuse(
+        'entryTestEndAt',
+        'The entry test has opened, so it can only close later than applicants were told.',
+      );
+    }
+  }
+
+  /** Both dates or neither; `required` once applicants can arrive and need a test to sit. */
+  private assertEntryTestWindow(
+    window: { from: Date | null; until: Date | null; applicationsEnd: Date | null },
+    required: boolean,
+  ): void {
+    const { from, until, applicationsEnd } = window;
+    if (!from && (until || required)) {
+      throw DomainError.validation('entryTestStartAt', 'Choose when the entry test opens.');
+    }
+    if (!until && (from || required)) {
+      throw DomainError.validation('entryTestEndAt', 'Choose when the entry test closes.');
+    }
+    if (!from || !until) return;
+    if (until <= from) {
+      throw DomainError.validation('entryTestEndAt', 'The entry test must close after it opens.');
+    }
+    if (applicationsEnd && until <= applicationsEnd) {
+      throw DomainError.validation(
+        'entryTestEndAt',
+        'The entry test must close after applications do, so the last applicants can sit it.',
+      );
+    }
+    if (required && until <= this.clock.now()) {
+      throw DomainError.validation('entryTestEndAt', 'That closing time has already passed.');
     }
   }
 
@@ -617,6 +733,8 @@ const pick = (given: Date | null | undefined, stored: Date | null): Date | null 
   given === undefined ? stored : given;
 
 /** A running cohort has entry tests, and so has the next one once it takes applications. */
+const sameTime = (a: Date | null, b: Date | null) => a?.getTime() === b?.getTime();
+
 const needsEntryTests = (cohort: { status: CohortStatus; acceptingApplications: boolean }) =>
   cohort.status === CohortStatus.ACTIVE ||
   (cohort.status === CohortStatus.UPCOMING && cohort.acceptingApplications);
@@ -673,6 +791,8 @@ function present(cohort: CohortRow, staff: boolean): CohortDto {
     acceptingApplications: cohort.acceptingApplications,
     applicationStartAt: cohort.applicationStartAt?.toISOString() ?? null,
     applicationEndAt: cohort.applicationEndAt?.toISOString() ?? null,
+    entryTestStartAt: cohort.entryTestStartAt?.toISOString() ?? null,
+    entryTestEndAt: cohort.entryTestEndAt?.toISOString() ?? null,
     ...(staff
       ? { students: cohort._count.students, applicantCount: cohort._count.applications }
       : {}),

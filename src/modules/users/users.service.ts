@@ -142,7 +142,23 @@ export class UsersService {
     if (user.role === role) return this.present(user);
     this.assertNotSelf(actor, id, 'role');
     if (role === Role.SUPER_ADMIN) await this.assertNoSuperAdmin();
+    await this.assertRoleUnused(id, role);
     return this.present(await this.save(id, { role }, undefined, 'role_changed'));
+  }
+
+  /** A student's record, or the tracks someone teaches, would be left without their owner. */
+  private async assertRoleUnused(id: string, role: Role): Promise<void> {
+    const { student, teaches } = await this.users.roleUse(id);
+    const stillTeaches = role === Role.TUTOR || role === Role.TRAINER;
+    if (student || (teaches && !stillTeaches)) {
+      throw DomainError.conflict(
+        ErrorCode.CONFLICT,
+        student
+          ? 'This person has a student record, so their role can’t be changed.'
+          : 'This person still teaches a track. Take them off it before changing their role.',
+        'role',
+      );
+    }
   }
 
   async updateStatus(actor: AuthenticatedUser, id: string, status: UserStatus): Promise<UserDto> {

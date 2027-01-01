@@ -100,11 +100,11 @@ export class ApplicationMailer {
     const windowSummary = !test.availableUntil
       ? 'You may take this assessment at any time while your application is open.'
       : opensLater
-        ? `Your assessment window opens on ${this.date(test.availableFrom!)} and closes on ${this.date(test.availableUntil)}.`
+        ? `Your assessment window opens on ${this.dateTime(test.availableFrom!)} and closes on ${this.dateTime(test.availableUntil)}.`
         : `You have ${plural(
             Math.max(0, Math.ceil((test.availableUntil.getTime() - now.getTime()) / DAY_MS)),
             'day',
-          )} to complete this assessment — it closes on ${this.date(test.availableUntil)}.`;
+          )} to complete this assessment — it closes on ${this.dateTime(test.availableUntil)}.`;
     return this.outbox.enqueue({
       template: 'assessment-ready',
       to: application.applicantEmail,

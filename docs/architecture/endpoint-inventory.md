@@ -675,3 +675,8 @@ signatureConfidence, typeMismatch, processedAt } | null` (the automatic reading)
   - `GET /tracks` takes `search` (name or description).
   - `sort` and `order` on `GET /cohorts`, `/tracks`, `/application-forms`, `/tutors`, `/users`,
     `/students` and `/applications`. Exports take the filters only.
+- **Entry test dates** (decision 63): `POST /cohorts` and `PATCH /cohorts/:id` take `entryTestStartAt` and
+  `entryTestEndAt`, and cohorts return them. 400 on either field when applications open without them.
+- **Locked edits** (decision 64): 409 naming the field from `PATCH /tracks/:id`, `/cohorts/:id`,
+  `/application-forms/:id`, `/users/:id/role` and `PUT /assessments/distributions/:id` when the change
+  reaches into records in use. `GET /tracks/:id` adds `locks` for signed-in callers.

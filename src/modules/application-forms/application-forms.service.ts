@@ -94,9 +94,12 @@ export class ApplicationFormsService extends PrismaRepository {
   async update(id: string, input: UpdateApplicationFormDto): Promise<ApplicationFormDto> {
     const existing = await this.db.applicationForm.findUnique({
       where: { id },
-      select: { isActive: true },
+      select: { isActive: true, fields: true, _count: { select: { applications: true } } },
     });
     if (!existing) throw notFound();
+    if (input.fields && existing._count.applications) {
+      assertAnsweredFieldsKept(existing.fields, input.fields);
+    }
 
     if (input.isActive === false && existing.isActive) {
       const open = await this.db.cohort.count({
@@ -193,4 +196,31 @@ function present(form: FormRow, admin: boolean): ApplicationFormDto {
     createdAt: form.createdAt.toISOString(),
     updatedAt: form.updatedAt.toISOString(),
   };
+}
+
+/**
+ * Answers are read against the form's fields, so once people have applied a field keeps its
+ * label, type and options. Fields and options may still be added, and hints reworded.
+ */
+function assertAnsweredFieldsKept(before: Prisma.JsonValue, after: FormFieldDto[]): void {
+  for (const field of before as unknown as FormFieldDto[]) {
+    const now = after.find((other) => other.id === field.id);
+    const kept =
+      now?.label === field.label &&
+      now.type === field.type &&
+      // The form page fills a built-in field's options itself, from the cohort's tracks.
+      (field.isSystem ||
+        // A checkbox with options is answered with a list, one without with yes or no.
+        (!field.options?.length === !now.options?.length &&
+          (field.options ?? []).every((option) =>
+            now.options?.some((o) => o.value === option.value && o.label === option.label),
+          )));
+    if (!kept) {
+      throw DomainError.conflict(
+        ErrorCode.CONFLICT,
+        `People have already answered “${field.label}”, so it can’t be renamed, removed or given a different type or fewer options. Copy the form to change it.`,
+        'fields',
+      );
+    }
+  }
 }

@@ -409,6 +409,9 @@ model Cohort {
   applicationStartAt      DateTime?                @map("application_start_at")
   applicationEndAt        DateTime?                @map("application_end_at")
   applicationFormId       String?                  @map("application_form_id") @db.Uuid
+  /// When applicants may sit the entry tests. Null only on cohorts from before these dates existed.
+  entryTestStartAt        DateTime?                @map("entry_test_start_at")
+  entryTestEndAt          DateTime?                @map("entry_test_end_at")
   /// Questions per section in the entry tests written when the cohort becomes active.
   entryKnowledgeQuestions Int                      @default(10) @map("entry_knowledge_questions")
   entryAptitudeQuestions  Int                      @default(10) @map("entry_aptitude_questions")

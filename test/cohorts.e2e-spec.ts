@@ -55,6 +55,8 @@ describe('Cohorts', () => {
     startDate: '2027-03-01',
     endDate: '2027-09-01',
     maxStudents: 30,
+    entryTestStartAt: '2027-01-15T08:00:00Z',
+    entryTestEndAt: '2027-12-31T17:00:00Z',
     ...overrides,
   });
   const create = (overrides: Record<string, unknown> = {}, user = admin) =>
@@ -169,6 +171,35 @@ describe('Cohorts', () => {
         applicationEndAt: '2027-02-15T00:00:00.000Z',
         applicationForm: { id: formId, name: 'Apply', isActive: true },
       });
+    });
+
+    it('needs the entry test to open, and to close after applications do', async () => {
+      const settings = {
+        acceptingApplications: true,
+        applicationFormId: formId,
+        applicationEndAt: '2027-02-15T00:00:00Z',
+      };
+      const field = async (changes: Record<string, unknown>) =>
+        (await create({ ...settings, ...changes })).body.field as string;
+      expect(await field({ entryTestStartAt: undefined })).toBe('entryTestStartAt');
+      expect(await field({ entryTestEndAt: undefined })).toBe('entryTestEndAt');
+      expect(await field({ entryTestEndAt: '2027-01-15T08:00:00Z' })).toBe('entryTestEndAt');
+      expect(await field({ entryTestEndAt: '2027-02-14T17:00:00Z' })).toBe('entryTestEndAt');
+
+      // Not asked for until applications open; then the change that opens them needs both.
+      const none = { entryTestStartAt: undefined, entryTestEndAt: undefined };
+      const id = (await create(none).expect(201)).body.data.id as string;
+      expect((await patch(id, settings)).body.field).toBe('entryTestStartAt');
+      const dates = {
+        entryTestStartAt: '2027-01-25T08:00:00.000Z',
+        entryTestEndAt: '2027-02-18T17:30:00.000Z',
+      };
+      const open = await patch(id, { ...settings, ...dates }).expect(200);
+      expect(open.body.data).toMatchObject(dates);
+      // Nor may they go while applications are open.
+      expect((await patch(id, { entryTestEndAt: null })).body.field).toBe('entryTestEndAt');
+      const late = await patch(id, { applicationEndAt: '2027-02-20T00:00:00Z' });
+      expect(late.body.field).toBe('entryTestEndAt');
     });
 
     it('needs a track, which every applicant has to choose', async () => {

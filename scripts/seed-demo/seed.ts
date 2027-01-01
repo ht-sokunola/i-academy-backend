@@ -297,6 +297,8 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
       acceptingApplications: false,
       applicationStartAt: cohortDates[cohort.key].opens,
       applicationEndAt: cohortDates[cohort.key].closes,
+      entryTestStartAt: cohortDates[cohort.key].opens,
+      entryTestEndAt: cohortDates[cohort.key].start,
       applicationFormId: formId,
     })),
     skipDuplicates: true,

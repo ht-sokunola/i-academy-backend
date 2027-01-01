@@ -280,6 +280,7 @@ export class DistributionsService extends PrismaRepository {
     const from = input.available_from ? new Date(input.available_from) : current.availableFrom;
     const until = input.available_until ? new Date(input.available_until) : current.availableUntil;
     if (from && until) assertWindow(from, until);
+    await this.assertFairToTakers(current, input, until);
 
     await this.db.assessmentDistribution.update({
       where: { id },
@@ -297,6 +298,41 @@ export class DistributionsService extends PrismaRepository {
       },
     });
     return this.shown(id);
+  }
+
+  /** Once anyone has started, everyone else sits the same test, under the same rules, for as long. */
+  private async assertFairToTakers(
+    current: {
+      id: string;
+      timeLimitMinutes: number | null;
+      passingScore: number;
+      isProctored: boolean;
+      maxAttempts: number;
+      availableUntil: Date | null;
+    },
+    input: UpdateDistributionDto,
+    until: Date | null,
+  ): Promise<void> {
+    const differs = <T>(next: T | undefined, now: T) => next !== undefined && next !== now;
+    const field = differs(input.time_limit_minutes, current.timeLimitMinutes)
+      ? 'time_limit_minutes'
+      : differs(input.passing_score, current.passingScore)
+        ? 'passing_score'
+        : differs(input.is_proctored, current.isProctored)
+          ? 'is_proctored'
+          : (input.max_attempts ?? current.maxAttempts) < current.maxAttempts
+            ? 'max_attempts'
+            : until && (!current.availableUntil || until < current.availableUntil)
+              ? 'available_until'
+              : null;
+    if (!field) return;
+    if (await this.db.assessmentSession.count({ where: { distributionId: current.id } })) {
+      throw DomainError.conflict(
+        ErrorCode.CONFLICT,
+        'People have already started this test. Its time limit, pass mark and proctoring are fixed, and it can’t close earlier or allow fewer attempts.',
+        field,
+      );
+    }
   }
 
   /**

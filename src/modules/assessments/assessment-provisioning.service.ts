@@ -10,6 +10,7 @@ import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { ASSESSMENTS_QUEUE, JOB_PROVISION_COHORT } from '../../core/queue/queue.constants';
 import {
+  ApplicationNoticeKind,
   AssessmentDistributionStatus,
   AssessmentStatus,
   AssessmentTargetType,
@@ -108,6 +109,39 @@ export class AssessmentProvisioningService extends PrismaRepository {
     return cohorts.length;
   }
 
+  /**
+   * Moves the entry tests already given out to the cohort's new dates. Ones a person made or
+   * closed keep their own. A later closing time lets the reminder go out again, with the new date.
+   */
+  async moveWindow(cohortId: string, window: Window): Promise<void> {
+    const where = {
+      cohortId,
+      createdById: null,
+      status: AssessmentDistributionStatus.ACTIVE,
+      assessment: { variant: APPLICATION_VARIANT },
+    };
+    const extended = await this.db.assessmentDistribution.count({
+      where: { ...where, availableUntil: { lt: window.until } },
+    });
+    await this.db.assessmentDistribution.updateMany({
+      where,
+      data: { availableFrom: window.from, availableUntil: window.until },
+    });
+    if (extended && window.until > this.clock.now()) {
+      await this.db.applicationNotice.deleteMany({
+        where: {
+          application: { cohortId },
+          kind: {
+            in: [
+              ApplicationNoticeKind.ASSESSMENT_REMINDER,
+              ApplicationNoticeKind.ASSESSMENT_EXPIRED,
+            ],
+          },
+        },
+      });
+    }
+  }
+
   /** The cohort a finished generation belongs to, when it was an entry test for one. */
   async cohortOfTask(taskId: string): Promise<string | null> {
     const task = await this.db.assessmentTask.findUnique({
@@ -144,6 +178,8 @@ export class AssessmentProvisioningService extends PrismaRepository {
     if (!cohort || !wanted) return { outcomes: [], taskIds: [] };
 
     const now = this.clock.now();
+    // The cohort's own closing time is final: a new test is not written in its place.
+    if (cohort.entryTestEndAt && cohort.entryTestEndAt <= now) return { outcomes: [], taskIds: [] };
     const trackIds = cohort.tracks.map(({ track }) => track.id);
     const existing = await this.db.assessmentDistribution.findMany({
       where: {
@@ -256,11 +292,13 @@ export class AssessmentProvisioningService extends PrismaRepository {
 }
 
 /**
- * When the entry test is open: the cohort's application window, else its run dates. If both
- * are already over (an old cohort made active again), a rolling window from now.
+ * When the entry test is open: the cohort's own entry test dates. A cohort saved before those
+ * existed uses its application window, else its run dates, else a rolling window from now.
  */
 export function availabilityWindow(
   cohort: {
+    entryTestStartAt: Date | null;
+    entryTestEndAt: Date | null;
     applicationStartAt: Date | null;
     applicationEndAt: Date | null;
     startDate: Date;
@@ -268,6 +306,9 @@ export function availabilityWindow(
   },
   now: Date,
 ): Window {
+  if (cohort.entryTestStartAt && cohort.entryTestEndAt) {
+    return { from: cohort.entryTestStartAt, until: cohort.entryTestEndAt };
+  }
   const candidates: [Date | null, Date | null][] = [
     [cohort.applicationStartAt, cohort.applicationEndAt],
     [cohort.startDate, cohort.endDate],

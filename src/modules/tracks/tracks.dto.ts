@@ -161,7 +161,19 @@ export class TrackTutorDto {
   @ApiProperty() lastName!: string;
 }
 
+export class TrackLocksDto {
+  @ApiProperty() name!: boolean;
+  @ApiProperty() status!: boolean;
+  @ApiProperty({ type: [Boolean], description: 'One per syllabus item, in order' })
+  syllabus!: boolean[];
+}
+
 export class TrackDto {
+  @ApiPropertyOptional({
+    type: TrackLocksDto,
+    description: 'What a running cohort depends on, so it cannot be changed. One track, signed in',
+  })
+  locks?: TrackLocksDto;
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty() name!: string;
   @ApiProperty() description!: string;
