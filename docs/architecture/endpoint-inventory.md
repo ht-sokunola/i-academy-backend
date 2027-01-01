@@ -679,6 +679,8 @@ signatureConfidence, typeMismatch, processedAt } | null` (the automatic reading)
   `entryTestEndAt`, and cohorts return them. 400 on either field when applications open without them.
 - **Question types** (decision 65): `question_type` also takes `multiple_selection` and `short_answer`.
   Answers to a multiple selection are a list of option texts. Staff get `correct_answers` beside `correct_answer`.
+- **Taught items** (decision 66): `GET /cohorts/:id/syllabus`, `PUT /cohorts/:id/syllabus/:trackId` with `{ title, taught }`.
+- **Results** (decision 67): `GET /assessments/results` and `/assessments/results/:distributionId`, with `search`, filters, `sort` and `order`.
 - **Locked edits** (decision 64): 409 naming the field from `PATCH /tracks/:id`, `/cohorts/:id`,
   `/application-forms/:id`, `/users/:id/role` and `PUT /assessments/distributions/:id` when the change
   reaches into records in use. `GET /tracks/:id` adds `locks` for signed-in callers.

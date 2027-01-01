@@ -791,6 +791,71 @@ describe('Assessments', () => {
       await api().get(`/api/v1/assessments/${assessmentId}/scores`).set(as(admin)).expect(200);
     });
 
+    it('shows results by distribution, with search, filters and sorting', async () => {
+      const assessmentId = await generated();
+      const people = await Promise.all([student('ada@example.com'), student('ben@example.com')]);
+      const first = await published(assessmentId, { title: 'First sitting' });
+      const second = await published(assessmentId, { title: 'Second sitting' });
+      await published(assessmentId, { title: 'Nobody sat this' });
+      const sit = async (who: TestUser, distribution_id: string, correct: number) => {
+        const start = await api()
+          .post('/api/v1/assessments/sessions/start')
+          .set(as(who))
+          .send({ distribution_id })
+          .expect(200);
+        await api()
+          .post(`/api/v1/assessments/sessions/${start.body.data.session_id}/submit`)
+          .set(as(who))
+          .send({ answers: answers(4, correct) })
+          .expect(200);
+      };
+      await sit(people[0], first, 4);
+      await sit(people[1], first, 1);
+      ctx.clock.advance(MINUTE);
+      await sit(people[0], second, 2);
+
+      const results = (query = '', who = admin) =>
+        api().get(`/api/v1/assessments/results${query}`).set(as(who));
+      const titles = async (query: string) =>
+        ((await results(query).expect(200)).body.data as { title: string }[]).map((r) => r.title);
+
+      const all = await results().expect(200);
+      expect(all.body.data).toHaveLength(2);
+      expect(all.body.data[1]).toMatchObject({
+        id: first,
+        title: 'First sitting',
+        assessment: { id: assessmentId },
+        cohort: { id: cohortId },
+        assigned: 2,
+        taken: 2,
+        passed: 1,
+        average: 62.5,
+        passRate: 50,
+      });
+      expect(all.body.summary).toEqual({ taken: 3, average: 58.33, passRate: 66.67 });
+      expect(await titles('?sort=average&order=desc')).toEqual(['First sitting', 'Second sitting']);
+      expect(await titles('?sort=passRate')).toEqual(['First sitting', 'Second sitting']);
+      expect(await titles('?sort=title&order=desc')).toEqual(['Second sitting', 'First sitting']);
+      expect(await titles('?search=second')).toEqual(['Second sitting']);
+      expect(await titles(`?trackId=${trackId}&status=CLOSED`)).toEqual([]);
+      expect(await titles('?limit=1&page=2')).toEqual(['First sitting']);
+      await results('?sort=secret').expect(400);
+
+      const names = async (query: string) =>
+        ((await results(`/${first}${query}`).expect(200)).body.data as { email: string }[]).map(
+          (r) => r.email,
+        );
+      expect(await names('?sort=score')).toEqual(['ben@example.com', 'ada@example.com']);
+      expect(await names('?passed=false')).toEqual(['ben@example.com']);
+      expect(await names('?search=ada')).toEqual(['ada@example.com']);
+
+      // Someone who does not teach the track sees none of it.
+      const outsider = await createUser(ctx, Role.TRAINER);
+      expect((await results('', outsider).expect(200)).body.data).toEqual([]);
+      await results(`/${first}`, outsider).expect(404);
+      await results('', people[0]).expect(403);
+    });
+
     it('marks several options and typed answers against a fixed key', async () => {
       // One of each type, in the order the sample generator goes through them.
       const assessmentId = await generated({ question_type: 'mixed' });

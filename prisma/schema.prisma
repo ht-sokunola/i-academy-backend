@@ -41,6 +41,7 @@ model User {
   notificationPreference NotificationPreference?
   certificatesIssued     Certificate[]           @relation("CertificateIssuer")
   certificatesRevoked    Certificate[]           @relation("CertificateRevoker")
+  taughtItemsMarked      CohortTaughtItem[]
 
   @@map("users")
 }
@@ -392,6 +393,7 @@ model Track {
   assessments             Assessment[]
   assessmentDistributions AssessmentDistribution[]
   certificates            Certificate[]
+  taughtItems             CohortTaughtItem[]
 
   @@index([status])
   @@map("tracks")
@@ -427,6 +429,7 @@ model Cohort {
   assessmentDistributions AssessmentDistribution[]
   notifications           Notification[]
   certificates            Certificate[]
+  taughtItems             CohortTaughtItem[]
 
   @@index([status])
   @@index([applicationFormId])
@@ -1275,4 +1278,23 @@ model Certificate {
   @@index([cohortId, trackId])
   @@index([status, issuedAt])
   @@map("certificates")
+}
+
+/// A syllabus item a cohort has been taught, as its tutors mark it.
+model CohortTaughtItem {
+  id         String   @id @db.Uuid
+  cohortId   String   @map("cohort_id") @db.Uuid
+  trackId    String   @map("track_id") @db.Uuid
+  /// The item's title in the track's syllabus. It cannot change while the item is marked.
+  title      String
+  taughtAt   DateTime @map("taught_at")
+  markedById String?  @map("marked_by_id") @db.Uuid
+
+  cohort   Cohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  track    Track  @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  markedBy User?  @relation(fields: [markedById], references: [id], onDelete: SetNull)
+
+  @@unique([cohortId, trackId, title])
+  @@index([trackId])
+  @@map("cohort_taught_items")
 }

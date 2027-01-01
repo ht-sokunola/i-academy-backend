@@ -1314,3 +1314,14 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
   quotes, a closing full stop and number formatting do not count. Spelling does.
 - `correct_answers` holds the right options or accepted forms. `correct_answer` stays as readable text.
   Takers receive neither.
+
+## 66. Tutors mark what a cohort has been taught
+
+- Tutors (on their own tracks) and admins mark syllabus items as taught, for a running cohort.
+- Once anything is marked for a cohort and track, the marks decide what decision 64 locks. Until then the
+  even spread over the cohort's dates stands in, so the protection never depends on someone keeping it up.
+
+## 67. Results are read by distribution
+
+- `GET /assessments/results` has one row for each distribution with a result; `/results/:distributionId` has
+  one row for each person. A person counts once, with their best score, as in the distribution's own details.

@@ -15,13 +15,17 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { OptionalUser } from '../../common/decorators/optional-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles, STAFF_ROLES } from '../../common/decorators/roles.decorator';
+import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   GenerateAssessmentDto,
   ListAssessmentsQueryDto,
+  ListPersonResultsQueryDto,
+  ListResultsQueryDto,
   ListScoresQueryDto,
 } from './assessments.dto';
+import { AssessmentResultsService } from './assessment-results.service';
 import { AssessmentsService } from './assessments.service';
 
 /** Each generation is a paid call to the question writer; nobody needs more than a few a minute. */
@@ -33,7 +37,10 @@ const GENERATING = { default: { limit: 10, ttl: 60_000 } };
 @Roles(...STAFF_ROLES)
 @Controller('assessments')
 export class AssessmentsController {
-  constructor(private readonly assessments: AssessmentsService) {}
+  constructor(
+    private readonly assessments: AssessmentsService,
+    private readonly results: AssessmentResultsService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List assessments (without their questions)' })
@@ -68,6 +75,24 @@ export class AssessmentsController {
   @ApiOperation({ summary: 'Every score, with the average and pass rate of the filtered set' })
   allScores(@Query() query: ListScoresQueryDto, @CurrentUser() user: AuthenticatedUser) {
     return this.assessments.allScores(query, user);
+  }
+
+  @Get('results')
+  @ApiOperation({ summary: 'How each distribution of each assessment went, once it has a result' })
+  async listResults(@Query() query: ListResultsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    const { results, pagination, summary } = await this.results.list(query, user);
+    return paged(results, pagination, { summary });
+  }
+
+  @Get('results/:distributionId')
+  @ApiOperation({ summary: 'Each person’s result on one distribution' })
+  async listPeople(
+    @Param('distributionId', ParseId) distributionId: string,
+    @Query() query: ListPersonResultsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { people, pagination } = await this.results.people(distributionId, query, user);
+    return paged(people, pagination);
   }
 
   @Get('score/:assessmentId')

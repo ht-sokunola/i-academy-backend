@@ -60,6 +60,50 @@ describe('Edits that would reach into records in use', () => {
         ...(cohortId ? { cohorts: { create: { cohortId } } } : {}),
       },
     });
+  it('goes by what tutors marked as taught once they have marked anything', async () => {
+    const running = await cohort();
+    const cloud = await track(running.id);
+    const tutor = await createUser(ctx, Role.TUTOR);
+    const other = await createUser(ctx, Role.TUTOR);
+    const record = await ctx.prisma.tutor.upsert({
+      where: { userId: tutor.id },
+      update: {},
+      create: { userId: tutor.id },
+    });
+    await ctx.prisma.trackTutor.create({ data: { trackId: cloud.id, tutorId: record.id } });
+    const path = `/api/v1/cohorts/${running.id}/syllabus`;
+    const mark = (title: string, taught: boolean, user = tutor) =>
+      request(ctx.http).put(`${path}/${cloud.id}`).set(auth(user.token)).send({ title, taught });
+    const locks = async () => {
+      const res = await request(ctx.http)
+        .get(`/api/v1/tracks/${cloud.id}`)
+        .set(auth(admin.token))
+        .expect(200);
+      return res.body.data.locks.syllabus as boolean[];
+    };
+    // Half way through: the estimate.
+    expect(await locks()).toEqual([true, true, false, false]);
+
+    expect((await mark('One', true, other)).status).toBe(404);
+    await request(ctx.http).get(path).set(auth(other.token)).expect(404);
+    expect((await mark('Nine', true)).status).toBe(400);
+    const marked = await mark('Three', true);
+    expect(marked.status).toBe(200);
+    expect(marked.body.data[0].items.map((i: { taughtAt: string | null }) => !!i.taughtAt)).toEqual(
+      [false, false, true, false],
+    );
+    expect(await locks()).toEqual([false, false, true, false]);
+    // Taking the last mark back brings the estimate back.
+    await mark('Three', false).expect(200);
+    expect(await locks()).toEqual([true, true, false, false]);
+
+    await ctx.prisma.cohort.update({
+      where: { id: running.id },
+      data: { status: CohortStatus.COMPLETED },
+    });
+    expect((await mark('One', true, admin)).status).toBe(409);
+  });
+
   const assessment = (data: object = {}) =>
     ctx.prisma.assessment.create({
       data: {

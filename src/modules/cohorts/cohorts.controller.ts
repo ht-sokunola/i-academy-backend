@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import {
@@ -30,16 +31,22 @@ import {
   CreateCohortDto,
   ListCohortsQueryDto,
   ListCohortStudentsQueryDto,
+  MarkTaughtDto,
+  TrackProgressDto,
   UpdateCohortDto,
 } from './cohorts.dto';
 import { CohortsService } from './cohorts.service';
+import { SyllabusProgressService } from './syllabus-progress.service';
 
 @ApiTags('cohorts')
 @ApiBearerAuth()
 @Roles(...ADMIN_ROLES)
 @Controller('cohorts')
 export class CohortsController {
-  constructor(private readonly cohorts: CohortsService) {}
+  constructor(
+    private readonly cohorts: CohortsService,
+    private readonly progress: SyllabusProgressService,
+  ) {}
 
   @Roles(...STAFF_ROLES)
   @Get()
@@ -80,6 +87,30 @@ export class CohortsController {
   ) {
     const result = await this.cohorts.listStudents(id, query, user);
     return paged(result.students, result.pagination);
+  }
+
+  @Roles(...STAFF_ROLES)
+  @Get(':id/syllabus')
+  @ApiOperation({ summary: 'What the cohort has been taught. Tutors see the tracks they teach.' })
+  @ApiOkResponse({ type: [TrackProgressDto] })
+  syllabus(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<TrackProgressDto[]> {
+    return this.progress.list(id, user);
+  }
+
+  @Roles(...STAFF_ROLES)
+  @Put(':id/syllabus/:trackId')
+  @ApiOperation({ summary: 'Mark a syllabus item as taught to a running cohort, or not taught' })
+  @ApiOkResponse({ type: [TrackProgressDto] })
+  markTaught(
+    @Param('id', ParseId) id: string,
+    @Param('trackId', ParseId) trackId: string,
+    @Body() dto: MarkTaughtDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<TrackProgressDto[]> {
+    return this.progress.mark(id, trackId, dto, user);
   }
 
   @Public()

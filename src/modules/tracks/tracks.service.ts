@@ -153,9 +153,17 @@ export class TracksService extends PrismaRepository {
         status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] },
         tracks: { some: { trackId: track.id } },
       },
-      select: { id: true, status: true, startDate: true, endDate: true },
+      select: {
+        id: true,
+        status: true,
+        startDate: true,
+        endDate: true,
+        taughtItems: { where: { trackId: track.id }, select: { title: true } },
+      },
     });
-    const running = cohorts.filter((cohort) => cohort.status === CohortStatus.ACTIVE);
+    const running = cohorts
+      .filter((cohort) => cohort.status === CohortStatus.ACTIVE)
+      .map((cohort) => ({ ...cohort, taught: cohort.taughtItems.map((item) => item.title) }));
     const cohortId = { in: running.map((cohort) => cohort.id) };
     const [tests, milestones] = running.length
       ? await Promise.all([

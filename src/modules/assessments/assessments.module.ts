@@ -4,6 +4,7 @@ import { ASSESSMENTS_QUEUE } from '../../core/queue/queue.constants';
 import { AiProviderModule } from '../ai-provider/ai-provider.module';
 import { AssessmentGenerationService } from './assessment-generation.service';
 import { AssessmentProvisioningService } from './assessment-provisioning.service';
+import { AssessmentResultsService } from './assessment-results.service';
 import { AssessmentsController } from './assessments.controller';
 import { AssessmentsService } from './assessments.service';
 import { DistributionsController } from './distributions.controller';
@@ -22,6 +23,7 @@ import { SessionsService } from './sessions.service';
   controllers: [DistributionsController, SessionsController, AssessmentsController],
   providers: [
     AssessmentsService,
+    AssessmentResultsService,
     AssessmentGenerationService,
     AssessmentProvisioningService,
     DistributionsService,

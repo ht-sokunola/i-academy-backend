@@ -27,6 +27,15 @@ describe('what a cohort has covered', () => {
   });
 });
 
+describe('what tutors marked as taught', () => {
+  it('replaces the estimate, and only for the cohort it was marked for', () => {
+    const late = new Date('2027-01-09T00:00:00Z');
+    const marked = { ...run, taught: ['Two'] };
+    expect(lockedItems(items, [marked], [], late)).toEqual([false, true, false, false, false]);
+    expect(lockedItems(items, [marked, run], [], late)).toEqual([true, true, true, true, false]);
+  });
+});
+
 describe('changing a syllabus with locked items', () => {
   const locked = [true, true, false, false, false];
   const [one, two, three] = items;

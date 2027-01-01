@@ -14,13 +14,15 @@ export interface TrackLocks {
 interface Run {
   startDate: Date;
   endDate: Date;
+  /** The items its tutors marked as taught. Empty means nobody has marked any. */
+  taught?: string[];
 }
 
 const key = (title: string) => title.trim().toLowerCase();
 
 /**
- * How many items a cohort has finished. Nothing records this, so the syllabus is taken in order
- * and spread evenly over the cohort's dates.
+ * How many items a cohort has finished when nobody has marked any: the syllabus is taken in
+ * order and spread evenly over the cohort's dates.
  */
 export function coveredItems(count: number, run: Run, now: Date): number {
   const length = run.endDate.getTime() - run.startDate.getTime();
@@ -30,15 +32,19 @@ export function coveredItems(count: number, run: Run, now: Date): number {
   return Math.floor((gone / length) * count);
 }
 
-/** Items the running cohorts have finished, or that a test or milestone of theirs names. */
+/**
+ * Items the running cohorts have finished, or that a test or milestone of theirs names. Once a
+ * cohort's tutors have marked an item as taught, their marks replace the estimate.
+ */
 export function lockedItems(
   syllabus: SyllabusItem[],
   runs: Run[],
   used: string[],
   now: Date,
 ): boolean[] {
-  const covered = Math.max(0, ...runs.map((run) => coveredItems(syllabus.length, run, now)));
-  const titles = new Set(used.map(key));
+  const estimated = runs.filter((run) => !run.taught?.length);
+  const covered = Math.max(0, ...estimated.map((run) => coveredItems(syllabus.length, run, now)));
+  const titles = new Set([...used, ...runs.flatMap((run) => run.taught ?? [])].map(key));
   return syllabus.map((item, index) => index < covered || titles.has(key(item.title)));
 }
 

@@ -400,3 +400,23 @@ export class CohortDto {
 export class CloseExpiredDto {
   @ApiProperty() closedCount!: number;
 }
+
+export class TaughtItemDto {
+  @ApiProperty() title!: string;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) taughtAt!: string | null;
+}
+
+export class TrackProgressDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty({ type: [TaughtItemDto] }) items!: TaughtItemDto[];
+}
+
+export class MarkTaughtDto {
+  @ApiProperty({ description: 'The item’s title, exactly as in the syllabus' })
+  @IsString()
+  @Length(1, 1000)
+  title!: string;
+
+  @ApiProperty() @IsBoolean() taught!: boolean;
+}

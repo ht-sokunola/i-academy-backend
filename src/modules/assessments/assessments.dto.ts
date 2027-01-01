@@ -24,9 +24,13 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail, PlainText } from '../../common/transformers';
-import { AssessmentAssignmentStatus, AssessmentTargetType } from '../../generated/prisma/enums';
-import { DIFFICULTIES } from './generator/question-generator';
-import { QUESTION_TYPE_CHOICES } from './generator/question-generator';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
+import {
+  AssessmentAssignmentStatus,
+  AssessmentDistributionStatus,
+  AssessmentTargetType,
+} from '../../generated/prisma/enums';
+import { DIFFICULTIES, QUESTION_TYPE_CHOICES } from './generator/question-generator';
 
 /**
  * The assessment screens were written against an outside service that used snake_case and its
@@ -485,4 +489,41 @@ export class MyAssignmentsQueryDto extends LimitListQueryDto {
   @IsOptional()
   @IsEnum(AssessmentAssignmentStatus)
   status?: AssessmentAssignmentStatus;
+}
+
+export class ListResultsQueryDto extends SortedPageQuery([
+  'title',
+  'assessment',
+  'taken',
+  'average',
+  'passRate',
+  'lastResultAt',
+]) {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(200) search?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() assessmentId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() cohortId?: string;
+  @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
+
+  @ApiPropertyOptional({ enum: ['application', 'track'] })
+  @IsOptional()
+  @IsIn(['application', 'track'])
+  variant?: string;
+
+  @ApiPropertyOptional({
+    enum: AssessmentDistributionStatus,
+    enumName: 'AssessmentDistributionStatus',
+  })
+  @IsOptional()
+  @IsEnum(AssessmentDistributionStatus)
+  status?: AssessmentDistributionStatus;
+}
+
+export class ListPersonResultsQueryDto extends SortedPageQuery([
+  'name',
+  'score',
+  'attempts',
+  'completedAt',
+]) {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(200) search?: string;
+  @ApiPropertyOptional() @IsOptional() @Transform(toBoolean) @IsBoolean() passed?: boolean;
 }
