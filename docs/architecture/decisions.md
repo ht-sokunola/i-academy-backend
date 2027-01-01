@@ -103,8 +103,8 @@ the 7-day release cooldown in `.npmrc` blocks until 2027-01-01. Rather than punc
 cooldown for a flaw that is not reachable, the advisory is ignored in `osv-scanner.toml` until
 2027-01-02, when the scan fails again.
 
-_Revisit:_ on or after 2027-01-02: raise the `minimatch` override in `package.json` to
-`^11.0.25`, run `pnpm install`, and delete the `osv-scanner.toml` entry.
+_Closed 2027-01-01:_ the override now requires `^11.0.25` and the exception is deleted. `glob` went to
+`^15.0.14` at the same time (GHSA-w4g8-mp59-hhc3, also build tooling only).
 
 ## 12. Semgrep skips the two super-admin seed migrations
 
