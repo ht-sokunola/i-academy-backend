@@ -1260,3 +1260,19 @@ from the emailed link. Other roles stay with the super admin, and students come 
 A migration adds twelve tracks: A+ (IT Ops), Network+, Security+ and Cloud+ are active, the rest
 inactive. It runs once per database, so what an admin later edits or archives stays that way, and it
 skips a name that is already taken.
+
+## 61. What is not active can be deleted for good, unless something depends on it
+
+- Tracks, cohorts, application forms, assessments, tutors, accounts and cancelled sessions have a
+  permanent delete. It answers 409 while the record is active or open, and 409 with the reason once
+  other records use it: a cohort with students or applications, an assessment people have taken, a
+  tutor or account with any history. Those are archived, completed or deactivated instead.
+- Where `DELETE /:id` already archived, cancelled or deactivated, it still does, and the permanent one
+  is `DELETE /:id/permanent`.
+- Students, applications and certificates have no delete: they are people's records.
+
+## 62. Lists are one route, narrowed and sorted by query
+
+Finished and archived records are rows of the same list, found with `?status=`. Lists that take
+`?sort=&order=` name the columns they allow (400 on any other) and always end on a unique column, so
+pages never repeat or skip a row.

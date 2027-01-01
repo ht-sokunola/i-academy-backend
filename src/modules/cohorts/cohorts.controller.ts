@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -106,5 +107,15 @@ export class CohortsController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<CohortDto> {
     return this.cohorts.update(id, dto, user);
+  }
+
+  @Delete(':id')
+  @ApiOperation({
+    summary:
+      'Delete a cohort for good. Refused (409) while it is active, taking applications or in use.',
+  })
+  async remove(@Param('id', ParseId) id: string): Promise<null> {
+    await this.cohorts.remove(id);
+    return null;
   }
 }

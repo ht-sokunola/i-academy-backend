@@ -18,6 +18,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText } from '../../common/transformers';
 import { CohortStatus, StudentStatus } from '../../generated/prisma/enums';
 
@@ -25,7 +26,14 @@ const toBoolean = ({ value }: { value: unknown }) =>
   value === 'true' ? true : value === 'false' ? false : value;
 const emptyToUndefined = ({ value }: { value: unknown }) => (value === '' ? undefined : value);
 
-export class ListCohortsQueryDto extends PageQueryDto {
+export class ListCohortsQueryDto extends SortedPageQuery([
+  'name',
+  'startDate',
+  'endDate',
+  'status',
+  'students',
+  'tracks',
+]) {
   @ApiPropertyOptional({ enum: CohortStatus, enumName: 'CohortStatus' })
   @IsOptional()
   @IsEnum(CohortStatus)

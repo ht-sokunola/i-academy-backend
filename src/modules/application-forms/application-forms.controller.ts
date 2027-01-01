@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
@@ -63,6 +63,15 @@ export class ApplicationFormsController {
     @Body() dto: UpdateApplicationFormDto,
   ): Promise<ApplicationFormDto> {
     return this.forms.update(id, dto);
+  }
+
+  @Delete(':id')
+  @ApiOperation({
+    summary: 'Delete a form for good. Refused (409) while it is active or anything uses it.',
+  })
+  async remove(@Param('id', ParseId) id: string): Promise<null> {
+    await this.forms.remove(id);
+    return null;
   }
 
   @Post(':id/duplicate')

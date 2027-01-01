@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { type PageQueryDto, pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
@@ -7,6 +8,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
 import { EnrollmentStatus } from '../../generated/prisma/enums';
+import type { ListStudentsQueryDto } from './students.dto';
 
 export const studentSummaryInclude = {
   user: { include: { profile: true } },
@@ -26,6 +28,16 @@ type Names = { firstName: string; lastName: string; phone: string | null };
 
 export type StudentSummary = Awaited<ReturnType<StudentSummaryService['present']>>;
 
+type Sort = NonNullable<ListStudentsQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.StudentOrderByWithRelationInput> = {
+  name: (firstName) => ({ user: { profile: { firstName } } }),
+  studentNumber: (studentNumber) => ({ studentNumber }),
+  cohort: (name) => ({ cohort: { name } }),
+  track: (name) => ({ track: { name } }),
+  status: (status) => ({ status }),
+  enrollmentDate: (enrollmentDate) => ({ enrollmentDate }),
+};
+
 /** The student as lists show them: who they are, where they are placed and how far along. */
 @Injectable()
 export class StudentSummaryService extends PrismaRepository {
@@ -36,12 +48,19 @@ export class StudentSummaryService extends PrismaRepository {
     super(txHost);
   }
 
-  async list(where: Prisma.StudentWhereInput, query: PageQueryDto) {
+  async list(
+    where: Prisma.StudentWhereInput,
+    query: PageQueryDto & { sort?: Sort; order?: SortOrder },
+  ) {
     const [rows, total] = await Promise.all([
       this.db.student.findMany({
         where,
         include: studentSummaryInclude,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.StudentOrderByWithRelationInput>(
+          { sort: query.sort, order: query.order ?? 'asc' },
+          SORT,
+          [{ createdAt: 'desc' }, { id: 'desc' }],
+        ),
         skip: query.skip,
         take: query.limit,
       }),

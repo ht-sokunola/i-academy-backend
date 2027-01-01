@@ -2,15 +2,17 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertUnused, stillActive } from '../../common/errors/in-use';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
-import { CohortStatus, Role } from '../../generated/prisma/enums';
+import { AssessmentDistributionStatus, CohortStatus, Role } from '../../generated/prisma/enums';
 import { AssessmentProvisioningService } from '../assessments/assessment-provisioning.service';
 import { StudentSummaryService } from '../students/student-summary.service';
 import {
@@ -86,6 +88,16 @@ const taughtBy = (userId: string): Prisma.CohortTrackWhereInput => ({
   track: { tutors: { some: { tutor: { userId } } } },
 });
 
+type Sort = NonNullable<ListCohortsQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.CohortOrderByWithRelationInput> = {
+  name: (name) => ({ name }),
+  startDate: (startDate) => ({ startDate }),
+  endDate: (endDate) => ({ endDate }),
+  status: (status) => ({ status }),
+  students: (_count) => ({ students: { _count } }),
+  tracks: (_count) => ({ tracks: { _count } }),
+};
+
 @Injectable()
 export class CohortsService extends PrismaRepository {
   private readonly logger = new Logger(CohortsService.name);
@@ -122,7 +134,10 @@ export class CohortsService extends PrismaRepository {
       this.db.cohort.findMany({
         where,
         include,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.CohortOrderByWithRelationInput>(query, SORT, [
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),
@@ -477,6 +492,43 @@ export class CohortsService extends PrismaRepository {
       data: { status: CohortStatus.COMPLETED, acceptingApplications: false },
     });
     this.logger.log({ count: completed.count }, 'Completed the previously active cohorts');
+  }
+
+  /**
+   * Deletes a cohort that is not running and that nobody has applied to or joined. Any other is
+   * part of people's records and is kept.
+   */
+  @Transactional()
+  async remove(id: string): Promise<void> {
+    await this.lockCohorts();
+    await this.db.$queryRaw`SELECT 1 FROM "cohorts" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const cohort = await this.db.cohort.findUnique({ where: { id }, include });
+    if (!cohort) throw notFound();
+    if (cohort.status === CohortStatus.ACTIVE) {
+      throw stillActive('An active cohort can’t be deleted.');
+    }
+    if (cohort.acceptingApplications) {
+      throw stillActive('This cohort is taking applications. Close them before deleting it.');
+    }
+    const [certificates, meetings, openTests, attempts] = await Promise.all([
+      this.db.certificate.count({ where: { cohortId: id } }),
+      this.db.meeting.count({ where: { cohortId: id } }),
+      this.db.assessmentDistribution.count({
+        where: { cohortId: id, status: AssessmentDistributionStatus.ACTIVE },
+      }),
+      this.db.assessmentSession.count({ where: { distribution: { cohortId: id } } }),
+    ]);
+    assertUnused(`“${cohort.name}”`, [
+      [cohort._count.students, 'student', 'students'],
+      [cohort._count.applications, 'application', 'applications'],
+      [certificates, 'certificate', 'certificates'],
+      [meetings, 'session', 'sessions'],
+      [openTests, 'open assessment', 'open assessments'],
+      [attempts, 'assessment attempt', 'assessment attempts'],
+    ]);
+    // Links sent to people who never applied. With the cohort gone they lead nowhere.
+    await this.db.applicationNonceToken.deleteMany({ where: { cohortId: id } });
+    await this.db.cohort.delete({ where: { id } });
   }
 
   /** Changes to cohorts take turns, so what each one checks about the others still holds. */

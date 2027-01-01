@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { Transactional } from '@nestjs-cls/transactional';
 import { pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertUnused, stillActive } from '../../common/errors/in-use';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import type { Prisma } from '../../generated/prisma/client';
 import type {
@@ -27,6 +30,14 @@ type FormRow = Prisma.ApplicationFormGetPayload<{ include: typeof counts }> & {
 
 const notFound = () => DomainError.notFound('Application form not found');
 
+type Sort = NonNullable<ListApplicationFormsQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.ApplicationFormOrderByWithRelationInput> = {
+  name: (name) => ({ name }),
+  createdAt: (createdAt) => ({ createdAt }),
+  status: (order) => ({ isActive: order }),
+  applications: (_count) => ({ applications: { _count } }),
+};
+
 @Injectable()
 export class ApplicationFormsService extends PrismaRepository {
   async list(query: ListApplicationFormsQueryDto) {
@@ -45,7 +56,10 @@ export class ApplicationFormsService extends PrismaRepository {
       this.db.applicationForm.findMany({
         where,
         include: counts,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.ApplicationFormOrderByWithRelationInput>(query, SORT, [
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),
@@ -108,6 +122,24 @@ export class ApplicationFormsService extends PrismaRepository {
       include: counts,
     });
     return present(form, true);
+  }
+
+  /** Deletes a form that is switched off and that no cohort or application uses. */
+  @Transactional()
+  async remove(id: string): Promise<void> {
+    await this.db.$queryRaw`SELECT 1 FROM "application_forms" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const form = await this.db.applicationForm.findUnique({ where: { id }, include: counts });
+    if (!form) throw notFound();
+    if (form.isActive) {
+      throw stillActive('An active form can’t be deleted. Switch it off first.');
+    }
+    assertUnused(`“${form.name}”`, [
+      [form._count.cohorts, 'cohort', 'cohorts'],
+      [form._count.applications, 'application', 'applications'],
+    ]);
+    // Links sent to people who never applied. With the form gone they lead nowhere.
+    await this.db.applicationNonceToken.deleteMany({ where: { formId: id } });
+    await this.db.applicationForm.delete({ where: { id } });
   }
 
   /** The copy starts switched off, so it cannot be attached to an open cohort by accident. */

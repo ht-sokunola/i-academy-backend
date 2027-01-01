@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { pagination } from '../../common/dto/pagination.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertUnused, stillActive } from '../../common/errors/in-use';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { decodeUpload, IMAGE_TYPES } from '../../common/utils/upload.util';
 import { RateLimiterService } from '../../core/cache/rate-limiter.service';
@@ -44,7 +45,7 @@ export class UsersService {
   async list(query: ListUsersQueryDto) {
     const filter = { role: query.role, status: query.status, search: query.search };
     const [{ users, total }, byStatus] = await Promise.all([
-      this.users.list(filter, query.skip, query.limit),
+      this.users.list(filter, query.skip, query.limit, query),
       this.users.countByStatus(filter),
     ]);
     const counts: UserCountsDto = {
@@ -152,7 +153,25 @@ export class UsersService {
     return this.present(await this.save(id, statusChange(status), undefined, 'status_changed'));
   }
 
-  /** Accounts are never removed (their records must stay attributable): this deactivates. */
+  /** Deletes an account that is not active and has no history (super admin). */
+  async remove(actor: AuthenticatedUser, id: string): Promise<void> {
+    const user = await this.require(id);
+    if (user.status === UserStatus.ACTIVE) {
+      throw stillActive('An active account can’t be deleted. Deactivate it first.');
+    }
+    await this.erase(actor, id);
+  }
+
+  /**
+   * Deletes an account with its profile, tutor record and files. Refused once anything in the
+   * portal is attributed to the person: deactivate those. The caller has checked it is not active.
+   */
+  async erase(actor: AuthenticatedUser, id: string): Promise<void> {
+    const files = await this.eraseRecords(actor, id);
+    for (const key of files) await this.storage.delete(key);
+  }
+
+  /** Switches an account off and keeps it, for people whose records must stay attributable. */
   async deactivate(actor: AuthenticatedUser, id: string): Promise<UserDto> {
     await this.require(id);
     this.assertNotSelf(actor, id, 'status');
@@ -233,6 +252,23 @@ export class UsersService {
     // Students get their account through an application, not an invitation.
     const emailId = input.role === Role.STUDENT ? null : await this.invite(user);
     return { user, emailId };
+  }
+
+  @Transactional()
+  private async eraseRecords(actor: AuthenticatedUser, id: string): Promise<string[]> {
+    await this.users.lock(id);
+    const user = await this.require(id);
+    if (actor.id === id) throw DomainError.forbidden('You can’t delete your own account.');
+    this.assertMayManage(actor, user);
+    if (user.role === Role.SUPER_ADMIN) {
+      throw DomainError.forbidden('The super admin account can’t be deleted.');
+    }
+    assertUnused(
+      'This account',
+      await this.users.footprint(user),
+      'Keep it inactive, so those records still show who they belong to.',
+    );
+    return this.users.erase(id);
   }
 
   @Transactional()

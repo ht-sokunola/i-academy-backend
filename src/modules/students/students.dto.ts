@@ -21,13 +21,21 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { NormalizeEmail, PlainText, Trim } from '../../common/transformers';
 import { MAX_BASE64_LENGTH, MAX_FILE_LABEL } from '../../common/utils/upload.util';
 import { AttendanceStatus, ProgressStatus, StudentStatus } from '../../generated/prisma/enums';
 
 const emptyToUndefined = ({ value }: { value: unknown }) => (value === '' ? undefined : value);
 
-export class ListStudentsQueryDto extends PageQueryDto {
+export class ListStudentsQueryDto extends SortedPageQuery([
+  'name',
+  'studentNumber',
+  'cohort',
+  'track',
+  'status',
+  'enrollmentDate',
+]) {
   @ApiPropertyOptional({ enum: StudentStatus, enumName: 'StudentStatus' })
   @IsOptional()
   @IsEnum(StudentStatus)
@@ -50,6 +58,8 @@ export class ExportStudentsQueryDto extends OmitType(ListStudentsQueryDto, [
   'page',
   'limit',
   'skip',
+  'sort',
+  'order',
 ] as const) {}
 
 /** The list's filters without the status: only enrolled students can be at risk. */

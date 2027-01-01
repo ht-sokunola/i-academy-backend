@@ -667,3 +667,11 @@ signatureConfidence, typeMismatch, processedAt } | null` (the automatic reading)
   - Opening applications on a cohort with no tracks: 400 on `tracks` (decision 54).
   - Default validation messages are in plain words ("Email must be a valid email address."). Codes and
     field names are unchanged.
+- **Deleting and sorting** (decisions 61 and 62)
+  - New, each 409 while active or in use: `DELETE /tracks/:id/permanent`, `DELETE /cohorts/:id`,
+    `DELETE /application-forms/:id`, `DELETE /assessments/:id`, `DELETE /meetings/:id/permanent`,
+    `DELETE /tutors/:id` and, super admin only, `DELETE /users/:id/permanent`.
+  - `GET /assessments` rows carry `delete_blocked`: why the caller cannot delete it, or null.
+  - `GET /tracks` takes `search` (name or description).
+  - `sort` and `order` on `GET /cohorts`, `/tracks`, `/application-forms`, `/tutors`, `/users`,
+    `/students` and `/applications`. Exports take the filters only.

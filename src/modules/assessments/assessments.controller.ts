@@ -1,4 +1,14 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -86,5 +96,18 @@ export class AssessmentsController {
   })
   get(@Param('id', ParseId) id: string, @OptionalUser() user: AuthenticatedUser | null) {
     return this.assessments.get(id, user);
+  }
+
+  @Delete(':id')
+  @ApiOperation({
+    summary:
+      'Delete an assessment for good. Refused (409) while it is being written or open, or once taken.',
+  })
+  async remove(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<null> {
+    await this.assessments.remove(id, user);
+    return null;
   }
 }

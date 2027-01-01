@@ -95,6 +95,15 @@ export class TracksController {
     return this.tracks.replaceTutors(id, dto);
   }
 
+  @Delete(':id/permanent')
+  @ApiOperation({
+    summary: 'Delete a track for good. Refused (409) while it is active or anything uses it.',
+  })
+  async remove(@Param('id', ParseId) id: string): Promise<null> {
+    await this.tracks.remove(id);
+    return null;
+  }
+
   @Delete(':id')
   @ApiOperation({ summary: 'Archive a track that no active cohort or enrolled student uses' })
   @ApiOkResponse({ type: TrackDto })

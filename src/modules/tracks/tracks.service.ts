@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { Transactional } from '@nestjs-cls/transactional';
 import { pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertUnused, stillActive } from '../../common/errors/in-use';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import type { Prisma } from '../../generated/prisma/client';
 import { CohortStatus, StudentStatus, TrackStatus } from '../../generated/prisma/enums';
@@ -35,6 +38,15 @@ type TrackRow = Prisma.TrackGetPayload<{ include: typeof include }>;
 
 const notFound = () => DomainError.notFound('Track not found');
 
+type Sort = NonNullable<ListTracksQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.TrackOrderByWithRelationInput> = {
+  name: (name) => ({ name }),
+  createdAt: (createdAt) => ({ createdAt }),
+  status: (status) => ({ status }),
+  tutors: (_count) => ({ tutors: { _count } }),
+  cohorts: (_count) => ({ cohorts: { _count } }),
+};
+
 @Injectable()
 export class TracksService extends PrismaRepository {
   /** Anyone may browse the tracks on offer; drafts, retired tracks and tutors need a sign-in. */
@@ -46,12 +58,23 @@ export class TracksService extends PrismaRepository {
           : {}
         : { status: TrackStatus.ACTIVE }),
       ...(query.cohortId ? { cohorts: { some: { cohortId: query.cohortId } } } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { name: { contains: query.search, mode: 'insensitive' } },
+              { description: { contains: query.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       this.db.track.findMany({
         where,
         include,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.TrackOrderByWithRelationInput>(query, SORT, [
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),
@@ -141,7 +164,47 @@ export class TracksService extends PrismaRepository {
     }
   }
 
-  /** Tracks are archived, never deleted: students and applications keep pointing at them. */
+  /**
+   * Deletes a track nothing was ever done with. One with cohorts, students or applications is
+   * part of their record, so it can only be archived.
+   */
+  @Transactional()
+  async remove(id: string): Promise<void> {
+    // Held so that nothing can be attached to the track while it is checked and deleted.
+    await this.db.$queryRaw`SELECT 1 FROM "tracks" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const track = await this.require(id);
+    if (track.status === TrackStatus.ACTIVE) {
+      throw stillActive('An active track can’t be deleted. Make it inactive first.');
+    }
+    const where = { trackId: id };
+    const [cohorts, students, applications, certificates, resources, assessments, distributions] =
+      await Promise.all([
+        this.db.cohortTrack.count({ where }),
+        this.db.student.count({ where }),
+        this.db.application.count({ where }),
+        this.db.certificate.count({ where }),
+        this.db.resource.count({ where: { ...where, deletedAt: null } }),
+        this.db.assessment.count({ where }),
+        this.db.assessmentDistribution.count({ where }),
+      ]);
+    assertUnused(
+      `“${track.name}”`,
+      [
+        [cohorts, 'cohort', 'cohorts'],
+        [students, 'student', 'students'],
+        [applications, 'application', 'applications'],
+        [certificates, 'certificate', 'certificates'],
+        [resources, 'resource', 'resources'],
+        [assessments || distributions, 'assessment', 'assessments'],
+      ],
+      track.status === TrackStatus.ARCHIVED ? undefined : 'Archive it instead.',
+    );
+    // Removed resources are kept as hidden rows, which would still hold on to the track.
+    await this.db.resource.deleteMany({ where });
+    await this.db.track.delete({ where: { id } });
+  }
+
+  /** Retires a track but keeps it: students and applications go on pointing at it. */
   async archive(id: string): Promise<TrackDto> {
     const track = await this.require(id);
     if (track.status === TrackStatus.ARCHIVED) {
@@ -177,7 +240,10 @@ export class TracksService extends PrismaRepository {
   }
 
   private async require(id: string) {
-    const track = await this.db.track.findUnique({ where: { id }, select: { status: true } });
+    const track = await this.db.track.findUnique({
+      where: { id },
+      select: { name: true, status: true },
+    });
     if (!track) throw notFound();
     return track;
   }

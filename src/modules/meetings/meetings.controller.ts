@@ -197,6 +197,17 @@ export class MeetingsController {
   }
 
   @Roles(...STAFF_ROLES)
+  @Delete(':id/permanent')
+  @ApiOperation({ summary: 'Delete a cancelled meeting that has no attendance (409 otherwise)' })
+  async remove(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<null> {
+    await this.meetings.remove(id, user);
+    return null;
+  }
+
+  @Roles(...STAFF_ROLES)
   @Delete(':id')
   @ApiOperation({ summary: 'Cancel a meeting here and on the provider' })
   cancel(

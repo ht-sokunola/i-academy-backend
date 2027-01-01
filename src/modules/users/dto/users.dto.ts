@@ -9,13 +9,19 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
-import { PageQueryDto } from '../../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../../common/dto/sorting.dto';
 import { NormalizeEmail, Trim } from '../../../common/transformers';
 import { MAX_BASE64_LENGTH, MAX_FILE_LABEL } from '../../../common/utils/upload.util';
 import { IsStrongPassword } from '../../../common/validators';
 import { Role, UserStatus } from '../../../generated/prisma/enums';
 
-export class ListUsersQueryDto extends PageQueryDto {
+export class ListUsersQueryDto extends SortedPageQuery([
+  'name',
+  'role',
+  'status',
+  'createdAt',
+  'lastLogin',
+]) {
   @ApiPropertyOptional({ enum: Role, enumName: 'Role' })
   @IsOptional()
   @IsEnum(Role)

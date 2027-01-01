@@ -20,7 +20,7 @@ import {
   ValidateNested,
   type ValidationOptions,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { NormalizeEmail, PlainText, Trim } from '../../common/transformers';
 import { stripHtml } from '../../common/utils/sanitize.util';
 import { MAX_BASE64_LENGTH, MAX_FILE_LABEL } from '../../common/utils/upload.util';
@@ -78,7 +78,12 @@ function IsTextMap(options?: ValidationOptions): PropertyDecorator {
     });
 }
 
-export class ListApplicationsQueryDto extends PageQueryDto {
+export class ListApplicationsQueryDto extends SortedPageQuery([
+  'name',
+  'track',
+  'status',
+  'submittedAt',
+]) {
   @ApiPropertyOptional({ enum: ApplicationStatus, enumName: 'ApplicationStatus' })
   @IsOptional()
   @IsEnum(ApplicationStatus)
@@ -102,6 +107,8 @@ export class ExportApplicationsQueryDto extends OmitType(ListApplicationsQueryDt
   'page',
   'limit',
   'skip',
+  'sort',
+  'order',
 ] as const) {}
 
 export class ExportedApplicationDto {

@@ -13,11 +13,17 @@ import {
   MaxLength,
   ValidateNested,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText } from '../../common/transformers';
 import { TrackStatus } from '../../generated/prisma/enums';
 
-export class ListTracksQueryDto extends PageQueryDto {
+export class ListTracksQueryDto extends SortedPageQuery([
+  'name',
+  'createdAt',
+  'status',
+  'tutors',
+  'cohorts',
+]) {
   @ApiPropertyOptional({ enum: TrackStatus, enumName: 'TrackStatus' })
   @IsOptional()
   @IsEnum(TrackStatus)
@@ -27,6 +33,13 @@ export class ListTracksQueryDto extends PageQueryDto {
   @IsOptional()
   @IsUUID()
   cohortId?: string;
+
+  @ApiPropertyOptional({ description: 'Matches the name or description' })
+  @IsOptional()
+  @PlainText()
+  @IsString()
+  @MaxLength(200)
+  search?: string;
 }
 
 export class SyllabusItemDto {

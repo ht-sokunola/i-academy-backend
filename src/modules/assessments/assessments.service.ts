@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import { STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { stillActive } from '../../common/errors/in-use';
 import { newId } from '../../common/utils/id.util';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
@@ -13,6 +14,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { ASSESSMENTS_QUEUE, JOB_GENERATE_ASSESSMENT } from '../../core/queue/queue.constants';
 import type { Prisma } from '../../generated/prisma/client';
 import {
+  AssessmentDistributionStatus,
   AssessmentStatus,
   AssessmentTaskKind,
   AssessmentTaskStatus,
@@ -45,6 +47,30 @@ type ScoreRow = Prisma.AssessmentScoreGetPayload<{
 }>;
 
 const notFound = () => DomainError.notFound('Assessment not found');
+
+/** What decides whether an assessment may be deleted. */
+const deletability = {
+  distributions: {
+    where: { status: AssessmentDistributionStatus.ACTIVE },
+    select: { id: true },
+    take: 1,
+  },
+  _count: { select: { sessions: true, scores: true } },
+} satisfies Prisma.AssessmentInclude;
+
+/** Why this person cannot delete this assessment, or null when they can. */
+function deleteBlock(
+  row: Prisma.AssessmentGetPayload<{ include: typeof deletability }>,
+  viewer: AuthenticatedUser,
+): string | null {
+  if (!seesEverything(viewer) && row.createdById !== viewer.id) {
+    return 'Only an admin or the person who made this assessment can delete it.';
+  }
+  if (row.status === AssessmentStatus.GENERATING) return 'Its questions are still being written.';
+  if (row.distributions.length) return 'It is open to takers. Close it first.';
+  if (row._count.sessions || row._count.scores) return 'People have already taken it.';
+  return null;
+}
 
 @Injectable()
 export class AssessmentsService extends PrismaRepository {
@@ -86,7 +112,10 @@ export class AssessmentsService extends PrismaRepository {
     const [rows, total] = await Promise.all([
       this.db.assessment.findMany({
         where,
-        include: { _count: { select: { questions: true } } },
+        include: {
+          ...deletability,
+          _count: { select: { ...deletability._count.select, questions: true } },
+        },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: query.skip,
         take: query.page_size,
@@ -102,6 +131,8 @@ export class AssessmentsService extends PrismaRepository {
       rows.map((row) => ({
         ...presentAssessment(row, row._count.questions),
         ...presentStats(stats.get(row.id)),
+        /** Why the caller cannot delete it, or null when they can. */
+        delete_blocked: deleteBlock(row, viewer),
         // The list never carries the questions; open one assessment to read them.
         questions: {},
         scores: [],
@@ -357,6 +388,22 @@ export class AssessmentsService extends PrismaRepository {
       select: { sessionId: true },
     });
     return new Set(tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])));
+  }
+
+  /** Deletes an assessment that is not open and that nobody has taken. */
+  @Transactional()
+  async remove(id: string, viewer: AuthenticatedUser): Promise<void> {
+    await this.db.$queryRaw`SELECT 1 FROM "assessments" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const assessment = await this.db.assessment.findFirst({
+      where: { id, ...assessmentScope(viewer) },
+      include: deletability,
+    });
+    if (!assessment) throw notFound();
+    const blocked = deleteBlock(assessment, viewer);
+    if (blocked) throw stillActive(blocked);
+    await this.db.assessmentTask.deleteMany({ where: { assessmentId: id } });
+    await this.db.assessmentDistribution.deleteMany({ where: { assessmentId: id } });
+    await this.db.assessment.delete({ where: { id } });
   }
 
   private async assertVisible(assessmentId: string, viewer: AuthenticatedUser): Promise<void> {

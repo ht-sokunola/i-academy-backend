@@ -5,6 +5,7 @@ import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-pr
 import { ADMIN_ROLES, STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { stillActive } from '../../common/errors/in-use';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { SecretBox } from '../../common/utils/crypto.util';
 import { newId } from '../../common/utils/id.util';
@@ -623,6 +624,20 @@ export class MeetingsService extends PrismaRepository {
       this.mailer.cancelled(updated, await this.actor(user), reason ?? null);
     }
     return this.present(updated, user);
+  }
+
+  /** Deletes a cancelled meeting. One that took place is part of people's attendance. */
+  @Transactional()
+  async remove(id: string, user: AuthenticatedUser): Promise<void> {
+    const meeting = await this.findOwned(id, user);
+    if (meeting.status !== 'cancelled') {
+      throw stillActive('Only a cancelled session can be deleted.');
+    }
+    if (meeting.participants.some((person) => person.attended !== null)) {
+      throw stillActive('This session has attendance recorded, so it is kept.');
+    }
+    await this.db.meetingAttendanceSetting.deleteMany({ where: { scopeKey: id } });
+    await this.db.meeting.delete({ where: { id } });
   }
 
   // ── Participants ───────────────────────────────────────────────────────────

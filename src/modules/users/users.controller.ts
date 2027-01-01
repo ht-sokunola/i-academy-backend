@@ -177,6 +177,19 @@ export class UsersController {
     return { message: 'Invitation email resent successfully' };
   }
 
+  @Delete(':id/permanent')
+  @ApiOperation({
+    summary:
+      'Delete an account for good (super admin). Refused (409) while it is active or has history.',
+  })
+  async erase(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+  ): Promise<null> {
+    await this.users.remove(actor, id);
+    return null;
+  }
+
   @Delete(':id')
   @ApiOperation({ summary: 'Deactivate a user (super admin). The account is kept.' })
   @ApiOkResponse({ type: UserDto })

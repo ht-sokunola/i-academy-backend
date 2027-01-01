@@ -5,6 +5,7 @@ import { isEmail } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
 import { pagination } from '../../common/dto/pagination.dto';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
@@ -113,6 +114,14 @@ export function personalInfoFrom(responses: ResponseItemDto[]) {
   return info;
 }
 
+type Sort = NonNullable<ListApplicationsQueryDto['sort']>;
+const SORT: Record<Sort, (order: SortOrder) => Prisma.ApplicationOrderByWithRelationInput> = {
+  name: (firstName) => ({ firstName }),
+  track: (name) => ({ track: { name } }),
+  status: (status) => ({ status }),
+  submittedAt: (submittedAt) => ({ submittedAt }),
+};
+
 @Injectable()
 export class ApplicationsService extends PrismaRepository {
   constructor(
@@ -209,7 +218,10 @@ export class ApplicationsService extends PrismaRepository {
       this.db.application.findMany({
         where,
         include: applicationInclude,
-        orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<Sort, Prisma.ApplicationOrderByWithRelationInput>(query, SORT, [
+          { submittedAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),

@@ -18,7 +18,7 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { NormalizeEmail, PlainText, Trim } from '../../common/transformers';
 import { stripHtml } from '../../common/utils/sanitize.util';
 import { MAX_BASE64_LENGTH, MAX_FILE_LABEL } from '../../common/utils/upload.util';
@@ -27,7 +27,12 @@ import { TutorDocumentCategory, TutorStatus } from '../../generated/prisma/enums
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const emptyToUndefined = ({ value }: { value: unknown }) => (value === '' ? undefined : value);
 
-export class ListTutorsQueryDto extends PageQueryDto {
+export class ListTutorsQueryDto extends SortedPageQuery([
+  'name',
+  'yearsExperience',
+  'status',
+  'createdAt',
+]) {
   @ApiPropertyOptional({ enum: TutorStatus, enumName: 'TutorStatus' })
   @IsOptional()
   @IsEnum(TutorStatus)

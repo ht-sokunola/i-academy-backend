@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { emptyLast, sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
+import type { Use } from '../../common/errors/in-use';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import type { Prisma } from '../../generated/prisma/client';
 import { Role, UserStatus } from '../../generated/prisma/enums';
@@ -11,6 +13,20 @@ export interface UserFilter {
   status?: UserStatus;
   search?: string;
 }
+
+export type UserSort = 'name' | 'role' | 'status' | 'createdAt' | 'lastLogin';
+export interface UserSorting {
+  sort?: UserSort;
+  order: SortOrder;
+}
+
+const SORT: Record<UserSort, (order: SortOrder) => Prisma.UserOrderByWithRelationInput> = {
+  name: (firstName) => ({ profile: { firstName } }),
+  role: (role) => ({ role }),
+  status: (status) => ({ status }),
+  createdAt: (createdAt) => ({ createdAt }),
+  lastLogin: (order) => ({ lastLogin: emptyLast(order) }),
+};
 
 function where(filter: UserFilter): Prisma.UserWhereInput {
   const search = filter.search?.trim();
@@ -39,13 +55,17 @@ export class UsersRepository extends PrismaRepository {
     filter: UserFilter,
     skip: number,
     take: number,
+    sorting: UserSorting = { order: 'asc' },
   ): Promise<{ users: UserWithProfile[]; total: number }> {
     const [users, total] = await Promise.all([
       this.db.user.findMany({
         where: where(filter),
         include: withProfile,
         // `id` breaks ties so pages never repeat or skip a row.
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy<UserSort, Prisma.UserOrderByWithRelationInput>(sorting, SORT, [
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip,
         take,
       }),
@@ -135,5 +155,64 @@ export class UsersRepository extends PrismaRepository {
       update: { avatarKey },
       create: { userId: user.id, firstName: '', lastName: '', avatarKey },
     });
+  }
+
+  /** Held until the transaction ends, so nothing can be recorded against the account meanwhile. */
+  async lock(id: string): Promise<void> {
+    await this.db.$queryRaw`SELECT 1 FROM "users" WHERE "id" = ${id}::uuid FOR UPDATE`;
+  }
+
+  /** What the person has done or has on file, which must stay attributable to them. */
+  async footprint({ id, email }: { id: string; email: string }): Promise<Use[]> {
+    const createdById = id;
+    const [students, applications, reviews, notes, certificates, resources] = await Promise.all([
+      this.db.student.count({ where: { userId: id } }),
+      this.db.application.count({
+        where: { applicantEmail: { equals: email, mode: 'insensitive' } },
+      }),
+      this.db.application.count({ where: { reviewerId: id } }),
+      this.db.applicationNote.count({ where: { authorId: id } }),
+      this.db.certificate.count({ where: { OR: [{ issuedById: id }, { revokedById: id }] } }),
+      this.db.resource.count({ where: { createdById } }),
+    ]);
+    const [meetings, assessments, notifications, templates, emails] = await Promise.all([
+      this.db.meeting.count({ where: { organizerId: id } }),
+      this.db.assessment.count({ where: { createdById } }),
+      this.db.notification.count({ where: { createdById } }),
+      this.db.emailTemplate.count({ where: { createdById } }),
+      this.db.emailMessage.count({ where: { sentById: id } }),
+    ]);
+    return [
+      [students, 'student record', 'student records'],
+      [applications, 'application', 'applications'],
+      [reviews, 'reviewed application', 'reviewed applications'],
+      [notes, 'application note', 'application notes'],
+      [certificates, 'certificate', 'certificates'],
+      [resources, 'resource', 'resources'],
+      [meetings, 'session', 'sessions'],
+      [assessments, 'assessment', 'assessments'],
+      [notifications, 'notification', 'notifications'],
+      [templates, 'email template', 'email templates'],
+      [emails, 'sent email', 'sent emails'],
+    ];
+  }
+
+  /** Removes the account and its own details. Answers with the stored files left to delete. */
+  async erase(id: string): Promise<string[]> {
+    const [documents, profile] = await Promise.all([
+      this.db.tutorDocument.findMany({
+        where: { tutor: { userId: id } },
+        select: { fileKey: true },
+      }),
+      this.db.profile.findUnique({ where: { userId: id }, select: { avatarKey: true } }),
+    ]);
+    await this.db.tutorDocument.deleteMany({ where: { tutor: { userId: id } } });
+    await this.db.tutorAvailability.deleteMany({ where: { tutor: { userId: id } } });
+    await this.db.tutor.deleteMany({ where: { userId: id } });
+    await this.db.applicationNonceToken.deleteMany({ where: { userId: id } });
+    await this.db.passwordResetToken.deleteMany({ where: { userId: id } });
+    await this.db.profile.deleteMany({ where: { userId: id } });
+    await this.db.user.delete({ where: { id } });
+    return [...documents.map((d) => d.fileKey), ...(profile?.avatarKey ? [profile.avatarKey] : [])];
   }
 }
