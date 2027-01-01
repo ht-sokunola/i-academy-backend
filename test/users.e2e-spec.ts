@@ -14,6 +14,7 @@ import {
   TestContext,
   TestUser,
 } from './helpers/test-app';
+import { emailFaults } from './helpers/email-slots';
 
 // A 1×1 transparent PNG.
 const PNG =
@@ -55,6 +56,20 @@ describe('Users', () => {
       }
       await api().get('/api/v1/users').expect(401);
       await api().get('/api/v1/users').set(auth(admin.token)).expect(200);
+    });
+
+    it('lets an admin add a trainer, who is emailed a link to choose a password', async () => {
+      const add = (body: object) => api().post('/api/v1/users').set(auth(admin.token)).send(body);
+      const trainer = { email: 'trainer.new@example.com', role: 'TRAINER', firstName: 'Ada' };
+      expect((await add({ ...trainer, password: 'Chosen#Pass2031' })).status).toBe(403);
+      for (const role of ['ADMIN', 'SUPER_ADMIN', 'STUDENT', 'TUTOR']) {
+        expect((await add({ ...trainer, role })).status).toBe(403);
+      }
+      const made = await add(trainer).expect(201);
+      expect(made.body.data).toMatchObject({ role: 'TRAINER', email: trainer.email });
+      expect(await ctx.prisma.tutor.count({ where: { userId: made.body.data.id } })).toBe(1);
+      const email = await ctx.prisma.emailOutbox.findFirst({ where: { toEmail: trainer.email } });
+      expect(email?.templateKey).toBe('user-invitation');
     });
 
     it('keeps creating, editing, role changes and deactivation to the super admin', async () => {
@@ -318,6 +333,26 @@ describe('Users', () => {
         .expect(200);
     });
 
+    it('lets anyone signed in change their own phone number, and nothing else', async () => {
+      const student = await createUser(ctx, Role.STUDENT);
+      for (const person of [admin, student]) {
+        const change = (body: object) =>
+          api().patch('/api/v1/users/me').set(auth(person.token)).send(body);
+        const saved = await change({ phone: '+2348010000999' }).expect(200);
+        expect(saved.body.data).toMatchObject({
+          id: person.id,
+          profile: { phone: '+2348010000999' },
+        });
+        const short = await change({ phone: '12' }).expect(400);
+        expect(short.body).toMatchObject({ field: 'phone' });
+        await change({ phone: '+2348010000999', role: 'SUPER_ADMIN' }).expect(400);
+        const cleared = await change({ phone: null }).expect(200);
+        expect(cleared.body.data.role).toBe(saved.body.data.role);
+        expect(cleared.body.data.profile.phone).toBeUndefined();
+      }
+      await api().patch('/api/v1/users/me').send({ phone: '+2348010000999' }).expect(401);
+    });
+
     it('deactivates rather than deletes', async () => {
       const tutor = await createUser(ctx, Role.TUTOR);
       const res = await api()
@@ -366,6 +401,20 @@ describe('Users', () => {
       await upload(b.id, a.token).expect(403);
       await api().delete(`/api/v1/users/${b.id}/avatar`).set(auth(a.token)).expect(403);
       await upload(b.id, admin.token).expect(200);
+    });
+
+    it("keeps an admin's and the super admin's picture to themselves and the super admin", async () => {
+      const other = await createUser(ctx, Role.ADMIN, 'other.admin@example.com');
+      const remove = (id: string, token: string) =>
+        api().delete(`/api/v1/users/${id}/avatar`).set(auth(token));
+      for (const target of [other, superAdmin]) {
+        await upload(target.id, target.token).expect(200);
+        await upload(target.id, admin.token).expect(403);
+        await remove(target.id, admin.token).expect(403);
+      }
+      expect(storage.files.size).toBe(2);
+      await upload(other.id, superAdmin.token).expect(200);
+      await remove(other.id, other.token).expect(200);
     });
 
     it('rejects a file that is not the image it claims to be', async () => {
@@ -426,6 +475,68 @@ describe('Users', () => {
         .post('/api/v1/auth/reset-password')
         .send({ token: secondToken, password: PASSWORD })
         .expect(200);
+    });
+
+    it('retires a pending link when the email or password changes or the account is switched off', async () => {
+      const pendingLink = async (email: string) => {
+        const res = await api()
+          .post('/api/v1/users')
+          .set(auth(superAdmin.token))
+          .send({ email, role: 'TUTOR', firstName: 'Tunde' })
+          .expect(201);
+        const sent = await lastEmailTo(ctx, email);
+        const token = new URL(sent!.payload.data.SetupUrl).searchParams.get('token');
+        return { id: res.body.data.id as string, token };
+      };
+      const useLink = (token: string | null) =>
+        api().post('/api/v1/auth/reset-password').send({ token, password: PASSWORD });
+      const change = (id: string, body: object) =>
+        api().patch(`/api/v1/users/${id}`).set(auth(superAdmin.token)).send(body).expect(200);
+
+      // Sent to the wrong address, then corrected: whoever got the first email holds no key.
+      const mistyped = await pendingLink('tunde@exampel.com');
+      await change(mistyped.id, { email: 'tunde@example.com' });
+      expect((await useLink(mistyped.token)).status).toBe(400);
+      expect((await login(ctx, 'tunde@example.com', PASSWORD)).status).toBe(401);
+
+      const given = await pendingLink('ngozi@example.com');
+      await change(given.id, { password: 'SetByTheOwner77!' });
+      expect((await useLink(given.token)).status).toBe(400);
+
+      const off = await pendingLink('femi@example.com');
+      await api()
+        .patch(`/api/v1/users/${off.id}/status`)
+        .set(auth(admin.token))
+        .send({ status: 'INACTIVE' })
+        .expect(200);
+      expect((await useLink(off.token)).status).toBe(400);
+
+      // A change of name leaves the link alone.
+      const renamed = await pendingLink('kola@example.com');
+      await change(renamed.id, { firstName: 'Kolawole' });
+      expect((await useLink(renamed.token)).status).toBe(200);
+    });
+
+    it("does not let an admin retire another admin's or the super admin's pending link", async () => {
+      const other = await insertUser(ctx, Role.ADMIN, { email: 'other.admin@example.com' });
+      const resend = (id: string, token: string) =>
+        api().post(`/api/v1/users/${id}/resend-invitation`).set(auth(token));
+      for (const target of [other, superAdmin]) {
+        await api().post('/api/v1/auth/forgot-password').send({ email: target.email }).expect(200);
+        await resend(target.id, admin.token).expect(403);
+        const email = await lastEmailTo(ctx, target.email);
+        expect(email?.templateKey).toBe('password-reset');
+        const token = new URL(email!.payload.data.PasswordResetUrl).searchParams.get('token');
+        await api()
+          .post('/api/v1/auth/reset-password')
+          .send({ token, password: PASSWORD })
+          .expect(200);
+      }
+      const owner = await login(ctx, superAdmin.email);
+      await resend(other.id, owner.body.data.token as string).expect(200);
+      const invitation = await lastEmailTo(ctx, other.email);
+      expect(invitation?.payload.data.LinkLifetime).toBe('48 hours');
+      expect(emailFaults('user-invitation', invitation!.payload)).toEqual([]);
     });
 
     it('is for admins only and limited per user', async () => {

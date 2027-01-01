@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -21,6 +22,7 @@ import {
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { isEmail } from 'class-validator';
+import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { OptionalUser } from '../../common/decorators/optional-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -28,17 +30,20 @@ import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
+import { auditRead } from '../audit/audit.middleware';
 import { ApplicantFlowService, type Proof } from './applicant-flow.service';
 import {
   AcceptAdmissionDto,
   ApplicantProofDto,
   ApplicantUploadDto,
   ApplicationDto,
+  ApplicationExportDto,
   ApplicationNoteDto,
   BulkReviewDocumentsDto,
   BulkStatusResultDto,
   BulkUpdateApplicationStatusDto,
   CreateApplicationDto,
+  ExportApplicationsQueryDto,
   FormFileUploadDto,
   ListApplicationsQueryDto,
   ReviewDocumentDto,
@@ -91,6 +96,34 @@ export class ApplicationsController {
   async list(@Query() query: ListApplicationsQueryDto) {
     const result = await this.applications.list(query);
     return paged(result.applications, result.pagination, { stats: result.stats });
+  }
+
+  // Declared before `:id`, so "export" is never read as an application id.
+  @Get('export')
+  @ApiOperation({
+    summary:
+      'Every application matching the list’s filters (paging ignored), newest first, up to the export limit, as flat rows. Each export is recorded in the audit log.',
+  })
+  @ApiOkResponse({ type: ApplicationExportDto })
+  async export(
+    @Query() query: ExportApplicationsQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ApplicationExportDto> {
+    const result = await this.applications.export(query);
+    // Names, emails and phone numbers leave in bulk here, so each export is on the audit log:
+    // who (the middleware adds the person and their role), what they filtered by and how many
+    // rows went out. Never the rows.
+    auditRead(res, {
+      rows: result.applications.length,
+      total: result.total,
+      truncated: result.truncated,
+      cohortId: query.cohortId,
+      trackId: query.trackId,
+      applicationFormId: query.applicationFormId,
+      status: query.status,
+      search: query.search,
+    });
+    return result;
   }
 
   @Patch('bulk-status')
@@ -292,7 +325,9 @@ export class ApplicationsController {
   @Post(':id/onboarding/documents')
   @HttpCode(HttpStatus.OK)
   @ApplicantEmailHeader()
-  @ApiOperation({ summary: 'Upload an onboarding document (PDF)' })
+  @ApiOperation({
+    summary: 'Upload an onboarding document (PDF): the applicant, or an admin for them',
+  })
   @ApiOkResponse({ type: ApplicationDto })
   uploadOnboardingDocument(
     @Param('id', ParseId) id: string,

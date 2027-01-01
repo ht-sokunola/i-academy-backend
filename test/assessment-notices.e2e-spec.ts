@@ -135,7 +135,7 @@ describe('Assessment notices', () => {
     });
     expect(email?.payload.data).toMatchObject({
       Name: 'Ada',
-      TrackName: 'Cybersecurity',
+      ProgrammeName: 'Cybersecurity Training Programme',
       DaysRemaining: '2 days',
       AssessmentDeadline: expect.stringContaining('30 January 2027'),
       AssessmentUrl: expect.stringContaining('/application/tracking/'),

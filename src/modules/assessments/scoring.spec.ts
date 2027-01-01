@@ -92,6 +92,9 @@ describe('checking generated questions', () => {
     variant: 'application',
     trackName: null,
     syllabusTitles: [],
+    section: null,
+    topics: [],
+    offset: 0,
   };
   const raw = (overrides: Partial<RawQuestion> = {}): RawQuestion => ({
     type: 'multiple_choice',

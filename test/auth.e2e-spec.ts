@@ -11,6 +11,7 @@ import {
   resetState,
   TestContext,
 } from './helpers/test-app';
+import { emailFaults } from './helpers/email-slots';
 
 const NEW_PASSWORD = 'BrandNewPass99!';
 
@@ -134,21 +135,22 @@ describe('Auth', () => {
   });
 
   describe('lockout', () => {
-    it('warns when two attempts are left, locks on the fifth failure and emails the user', async () => {
+    it('locks on the fifth failure and tells the owner by email, never the caller', async () => {
       const user = await insertUser(ctx, Role.ADMIN, { email: 'kemi@example.com' });
-      const messages: string[] = [];
+      const answer = async (email: string, password: string) => {
+        const res = await login(ctx, email, password);
+        return { status: res.status, ...(res.body as object), requestId: null };
+      };
+      const stranger = await answer('nobody@example.com', 'wrong-pass-0');
+      expect(stranger).toMatchObject({ status: 401, code: 'INVALID_CREDENTIALS' });
       for (let i = 0; i < 5; i += 1) {
-        const res = await login(ctx, user.email, `wrong-pass-${i}`);
-        messages.push(`${res.status} ${res.body.message as string}`);
+        expect(await answer(user.email, `wrong-pass-${i}`)).toEqual(stranger);
       }
-      expect(messages[0]).toBe('401 Email or password is incorrect.');
-      expect(messages[2]).toContain('2 attempts left');
-      expect(messages[3]).toContain('1 attempt left');
-      expect(messages[4]).toMatch(/^423 /);
-
-      const locked = await login(ctx, user.email);
-      expect(locked.status).toBe(423);
-      expect(locked.body.code).toBe('ACCOUNT_LOCKED');
+      const row = await ctx.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(row.status).toBe('LOCKED');
+      // Locked: a wrong password and the right one are answered alike, so guessing is over.
+      expect(await answer(user.email, 'wrong-pass-9')).toEqual(stranger);
+      expect(await answer(user.email, PASSWORD)).toEqual(stranger);
       const email = await lastEmailTo(ctx, user.email);
       expect(email?.templateKey).toBe('account-locked');
     });
@@ -204,7 +206,8 @@ describe('Auth', () => {
         .set(auth(first.body.data.token as string))
         .expect(200);
 
-      // The first refresh token was already used: replaying it is treated as theft.
+      // Long after it was used, the first refresh token is treated as stolen.
+      ctx.clock.advance(31_000);
       await request(ctx.http)
         .post('/api/v1/auth/refresh')
         .send({ refreshToken: user.refreshToken })
@@ -217,6 +220,35 @@ describe('Auth', () => {
         .get('/api/v1/auth/me')
         .set(auth(first.body.data.token as string))
         .expect(401);
+    });
+
+    it('accepts a token again for 30 seconds after it was renewed, unless signed out', async () => {
+      const user = await createUser(ctx, Role.TUTOR);
+      const refresh = (refreshToken: string) =>
+        request(ctx.http).post('/api/v1/auth/refresh').send({ refreshToken });
+      const first = await refresh(user.refreshToken).expect(200);
+      ctx.clock.advance(29_000);
+      const second = await refresh(user.refreshToken).expect(200);
+      // Both answers work, whichever of them the browser kept.
+      for (const { body } of [first, second]) {
+        await request(ctx.http)
+          .get('/api/v1/auth/me')
+          .set(auth(body.data.token as string))
+          .expect(200);
+      }
+
+      // Signing out with one ends the other, and the grace with it.
+      await request(ctx.http)
+        .post('/api/v1/auth/logout')
+        .set(auth(second.body.data.token as string))
+        .send({})
+        .expect(200);
+      await request(ctx.http)
+        .get('/api/v1/auth/me')
+        .set(auth(first.body.data.token as string))
+        .expect(401);
+      await refresh(user.refreshToken).expect(401);
+      await refresh(first.body.data.refreshToken as string).expect(401);
     });
 
     it('expires an unused refresh token after the idle window', async () => {
@@ -322,6 +354,48 @@ describe('Auth', () => {
     });
   });
 
+  describe('changing your own password', () => {
+    const change = (token: string, currentPassword: string, password: string) =>
+      request(ctx.http)
+        .post('/api/v1/auth/change-password')
+        .set(auth(token))
+        .send({ currentPassword, password });
+
+    it('needs the current one, keeps this session and ends the others', async () => {
+      const user = await createUser(ctx, Role.STUDENT);
+      const elsewhere = await login(ctx, user.email, PASSWORD);
+
+      const wrong = await change(user.token, 'NotMine#2031', NEW_PASSWORD);
+      expect(wrong.status).toBe(400);
+      expect(wrong.body.field).toBe('currentPassword');
+      expect((await change(user.token, PASSWORD, PASSWORD)).body.field).toBe('password');
+      expect((await change(user.token, PASSWORD, 'Password1234!')).body.code).toBe(
+        'PASSWORD_BREACHED',
+      );
+
+      await change(user.token, PASSWORD, NEW_PASSWORD).expect(200);
+      await request(ctx.http).get('/api/v1/auth/me').set(auth(user.token)).expect(200);
+      await request(ctx.http)
+        .get('/api/v1/auth/me')
+        .set(auth(elsewhere.body.data.token as string))
+        .expect(401);
+      expect((await lastEmailTo(ctx, user.email))?.templateKey).toBe('password-changed');
+      expect((await login(ctx, user.email, PASSWORD)).status).toBe(401);
+      expect((await login(ctx, user.email, NEW_PASSWORD)).status).toBe(200);
+    });
+
+    it('is for signed-in people, and stops someone guessing', async () => {
+      await request(ctx.http)
+        .post('/api/v1/auth/change-password')
+        .send({ currentPassword: PASSWORD, password: NEW_PASSWORD })
+        .expect(401);
+      const user = await createUser(ctx, Role.TUTOR);
+      for (let i = 0; i < 5; i++)
+        await change(user.token, 'NotMine#2031', NEW_PASSWORD).expect(400);
+      await change(user.token, PASSWORD, NEW_PASSWORD).expect(429);
+    });
+  });
+
   describe('Google sign-in', () => {
     it('signs in an existing user by the verified Google email', async () => {
       const user = await insertUser(ctx, Role.TUTOR, { email: 'tutor@example.com' });
@@ -380,6 +454,80 @@ describe('Auth', () => {
     });
   });
 
+  describe('audit trail', () => {
+    // The audit row is written after the response has gone out.
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+    const rows = async () => {
+      await settle();
+      return ctx.prisma.auditLog.findMany({
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { path: true, statusCode: true, userId: true, userEmail: true, userRole: true },
+      });
+    };
+    const post = (path: string, body: Record<string, unknown>) =>
+      request(ctx.http).post(`/api/v1/auth/${path}`).send(body);
+
+    it('names the account on a sign-in, a refresh and a Google or Microsoft sign-in', async () => {
+      const user = await insertUser(ctx, Role.TUTOR, { email: 'tutor@example.com' });
+      const signedIn = await login(ctx, 'Tutor@Example.com');
+      expect(signedIn.status).toBe(200);
+      await post('refresh', { refreshToken: signedIn.body.data.refreshToken as string }).expect(
+        200,
+      );
+      await post('google-login', { idToken: 'google:tutor@example.com' }).expect(200);
+      await post('microsoft-login', { idToken: 'microsoft:tutor@example.com' }).expect(200);
+
+      const who = { userId: user.id, userEmail: 'tutor@example.com', userRole: 'TUTOR' };
+      expect(await rows()).toEqual([
+        { path: '/api/v1/auth/login', statusCode: 200, ...who },
+        { path: '/api/v1/auth/refresh', statusCode: 200, ...who },
+        { path: '/api/v1/auth/google-login', statusCode: 200, ...who },
+        { path: '/api/v1/auth/microsoft-login', statusCode: 200, ...who },
+      ]);
+    });
+
+    it('names the account that was tried on a refused sign-in, and nobody for an unknown address', async () => {
+      const user = await insertUser(ctx, Role.ADMIN, { email: 'kemi@example.com' });
+      await insertUser(ctx, Role.TUTOR, { email: 'gone@example.com', status: 'INACTIVE' });
+      const wrong = await login(ctx, 'kemi@example.com', 'WrongPassword1!');
+      expect(wrong.status).toBe(401);
+      const stranger = await login(ctx, 'typo-of-someone@example.com', 'WrongPassword1!');
+      expect(stranger.status).toBe(401);
+      await post('google-login', { idToken: 'google:stranger@example.com' }).expect(404);
+      await post('microsoft-login', { idToken: 'microsoft:gone@example.com' }).expect(403);
+      await post('refresh', { refreshToken: 'not-a-real-refresh-token-0000000000000000' });
+
+      const nobody = { userId: null, userEmail: null, userRole: null };
+      const written = await rows();
+      expect(written.slice(0, 4)).toEqual([
+        {
+          path: '/api/v1/auth/login',
+          statusCode: 401,
+          userId: user.id,
+          userEmail: 'kemi@example.com',
+          userRole: 'ADMIN',
+        },
+        // The address typed is stored nowhere: it may be a guess or someone's password.
+        { path: '/api/v1/auth/login', statusCode: 401, ...nobody },
+        { path: '/api/v1/auth/google-login', statusCode: 404, ...nobody },
+        expect.objectContaining({
+          path: '/api/v1/auth/microsoft-login',
+          statusCode: 403,
+          userEmail: 'gone@example.com',
+          userRole: 'TUTOR',
+        }),
+      ]);
+      expect(written[4]).toMatchObject({ path: '/api/v1/auth/refresh', ...nobody });
+      const stored = JSON.stringify(
+        await ctx.prisma.auditLog.findMany({ orderBy: { createdAt: 'asc' } }),
+      );
+      expect(stored).not.toContain('typo-of-someone');
+      expect(stored).not.toContain('stranger@');
+      expect(stored).not.toContain('WrongPassword1!');
+      expect(stored).not.toContain('not-a-real-refresh-token');
+    });
+  });
+
   describe('applicant registration', () => {
     async function openCohort(overrides: Record<string, unknown> = {}) {
       const form = await ctx.prisma.applicationForm.create({
@@ -404,7 +552,7 @@ describe('Auth', () => {
     it('says so when no cohort is accepting applications', async () => {
       const res = await request(ctx.http)
         .post('/api/v1/auth/register-applicant')
-        .send({ email: 'ada@example.com', password: PASSWORD });
+        .send({ email: 'ada@example.com' });
       expect(res.status).toBe(400);
       expect(res.body.code).toBe('APPLICATIONS_CLOSED');
     });
@@ -413,7 +561,7 @@ describe('Auth', () => {
       await openCohort({ applicationEndAt: new Date('2027-01-01') });
       const res = await request(ctx.http)
         .post('/api/v1/auth/register-applicant')
-        .send({ email: 'ada@example.com', password: PASSWORD });
+        .send({ email: 'ada@example.com' });
       expect(res.body.message).toBe('Applications for the current cohort have closed.');
     });
 
@@ -421,14 +569,19 @@ describe('Auth', () => {
       const { form, cohort } = await openCohort();
       const res = await request(ctx.http)
         .post('/api/v1/auth/register-applicant')
-        .send({ email: 'Ada@Example.com', password: PASSWORD })
+        .send({ email: 'Ada@Example.com' })
         .expect(200);
       expect(res.body.data).toMatchObject({ formId: form.id, cohortId: cohort.id });
       const user = await ctx.prisma.user.findFirstOrThrow({ where: { email: 'ada@example.com' } });
       expect(user).toMatchObject({ role: 'STUDENT', status: 'PENDING' });
-      expect(user.passwordHash.startsWith('$argon2id$')).toBe(true);
+      // Whoever typed the address has not shown it is theirs, so no password is taken from them.
+      expect(user.passwordHash).toBe('!no-password');
       // A pending applicant cannot sign in to the portal yet.
-      expect((await login(ctx, 'ada@example.com')).status).toBe(403);
+      expect((await login(ctx, 'ada@example.com')).status).toBe(401);
+      await request(ctx.http)
+        .post('/api/v1/auth/register-applicant')
+        .send({ email: 'eve@example.com', password: PASSWORD })
+        .expect(400);
 
       const email = await lastEmailTo(ctx, 'ada@example.com');
       expect(email?.templateKey).toBe('complete-application');
@@ -454,12 +607,15 @@ describe('Auth', () => {
       await request(ctx.http).post('/api/v1/auth/verify-nonce').send({ nonceToken }).expect(400);
     });
 
-    it('refuses a second application to the same cohort', async () => {
+    it('tells someone who has already applied by email, not in the answer', async () => {
       const { form, cohort } = await openCohort();
-      await request(ctx.http)
+      const fresh = await request(ctx.http)
         .post('/api/v1/auth/register-applicant')
-        .send({ email: 'ada@example.com', password: PASSWORD })
+        .send({ email: 'ada@example.com' })
         .expect(200);
+      expect((await lastEmailTo(ctx, 'ada@example.com'))?.payload.data.LinkLifetime).toBe(
+        '24 hours',
+      );
       await ctx.prisma.application.create({
         data: {
           applicantEmail: 'ada@example.com',
@@ -471,9 +627,149 @@ describe('Auth', () => {
       });
       const res = await request(ctx.http)
         .post('/api/v1/auth/register-applicant')
-        .send({ email: 'ada@example.com', password: PASSWORD });
-      expect(res.status).toBe(409);
-      expect(res.body.code).toBe('ALREADY_APPLIED');
+        .send({ email: 'ADA@example.com' })
+        .expect(200);
+      // The link fields of the first answer are for development and tests only.
+      expect(res.body.data).toEqual({ message: fresh.body.data.message });
+
+      const email = await lastEmailTo(ctx, 'ada@example.com');
+      expect(email).toMatchObject({
+        templateKey: 'applicant-link',
+        subject: 'You Have Already Applied - Heirs Tech Academy',
+      });
+      expect(emailFaults('applicant-link', email!.payload)).toEqual([]);
+      expect(email!.payload.data.Intro).toContain('already applied to Cohort 5');
+
+      // An address that only looks like a pattern for hers is somebody else's.
+      const pattern = await request(ctx.http)
+        .post('/api/v1/auth/register-applicant')
+        .send({ email: 'a_a@example.com' })
+        .expect(200);
+      expect(pattern.body.data.nonceToken).toEqual(expect.any(String));
+    });
+
+    it('stops emailing an address after five in an hour, without saying so', async () => {
+      await openCohort();
+      const sent = () => ctx.prisma.emailOutbox.count({ where: { toEmail: 'ada@example.com' } });
+      const messages = new Set<string>();
+      for (let i = 0; i < 7; i += 1) {
+        const res = await request(ctx.http)
+          .post('/api/v1/auth/register-applicant')
+          .send({ email: 'ada@example.com' })
+          .expect(200);
+        messages.add(res.body.data.message as string);
+      }
+      expect(messages.size).toBe(1);
+      expect(await sent()).toBe(5);
+    });
+  });
+
+  describe('applicant link', () => {
+    const ask = (email: string) =>
+      request(ctx.http).post('/api/v1/auth/applicant-link').send({ email });
+    const open = (token: string) =>
+      request(ctx.http).post('/api/v1/auth/applicant-link/open').send({ token });
+    const application = (applicantEmail: string, submittedAt = '2027-01-10') =>
+      ctx.prisma.application.create({
+        // No cohort or form: an application an admin made by hand may have neither.
+        data: {
+          applicantEmail,
+          firstName: 'Ada',
+          lastName: 'Obi',
+          submittedAt: new Date(submittedAt),
+        },
+      });
+    async function emailedToken(email: string): Promise<string> {
+      const sent = await lastEmailTo(ctx, email);
+      expect(sent?.templateKey).toBe('applicant-link');
+      expect(emailFaults('applicant-link', sent!.payload)).toEqual([]);
+      const url = new URL(sent!.payload.data.ApplicationUrl);
+      expect(`${url.origin}${url.pathname}${url.search}`).toBe(
+        'https://portal.test/application/portal',
+      );
+      return new URLSearchParams(url.hash.slice(1)).get('link') as string;
+    }
+
+    it('answers the same way whether or not there is an application', async () => {
+      await application('ada@example.com');
+      const known = await ask('ada@example.com').expect(200);
+      const unknown = await ask('nobody@example.com').expect(200);
+      expect(known.body).toEqual(unknown.body);
+      expect(await lastEmailTo(ctx, 'nobody@example.com')).toBeNull();
+      // `_` and `%` are wildcards to a case-insensitive match; neither may reach her.
+      await ask('a_a@example.com').expect(200);
+      await ask('%@example.com').expect(200);
+      expect(await ctx.prisma.emailOutbox.count()).toBe(1);
+      await ask('not-an-email').expect(400);
+    });
+
+    it('opens the latest application once, with what the email check gives', async () => {
+      await application('ada@example.com', '2026-05-01');
+      const latest = await application('Ada@Example.com', '2027-01-10');
+      await ask('ada@example.com').expect(200);
+      const token = await emailedToken('Ada@Example.com');
+
+      const opened = await open(token).expect(200);
+      expect(opened.body.data).toEqual({
+        applicationId: latest.id,
+        applicantEmail: 'ada@example.com',
+      });
+      const own = await request(ctx.http)
+        .get(`/api/v1/applications/${latest.id}`)
+        .set('X-Applicant-Email', opened.body.data.applicantEmail as string)
+        .expect(200);
+      expect(own.body.data.firstName).toBe('Ada');
+
+      const again = await open(token).expect(400);
+      expect(again.body.code).toBe('LINK_INVALID');
+    });
+
+    it('gives one caller the link when several use it at once', async () => {
+      await application('ada@example.com');
+      await ask('ada@example.com');
+      const token = await emailedToken('ada@example.com');
+      const statuses = (await Promise.all([open(token), open(token), open(token)])).map(
+        (res) => res.status,
+      );
+      expect(statuses.sort()).toEqual([200, 400, 400]);
+    });
+
+    it('refuses an expired link, a made-up one and one sent to a corrected address', async () => {
+      const row = await application('ada@example.com');
+      await ask('ada@example.com');
+      const expired = await emailedToken('ada@example.com');
+      ctx.clock.advance(30 * 60_000);
+      expect((await open(expired)).body.code).toBe('LINK_INVALID');
+      expect((await open('made-up-token-000000')).body.code).toBe('LINK_INVALID');
+
+      await ask('ada@example.com');
+      const token = await emailedToken('ada@example.com');
+      await ctx.prisma.application.update({
+        where: { id: row.id },
+        data: { applicantEmail: 'ada.obi@example.com' },
+      });
+      expect((await open(token)).body.code).toBe('LINK_INVALID');
+    });
+
+    it('cannot be used to file an application, and keeps no copy of its token', async () => {
+      await application('ada@example.com');
+      await ask('ada@example.com');
+      const token = await emailedToken('ada@example.com');
+      await request(ctx.http)
+        .post('/api/v1/auth/verify-nonce')
+        .send({ nonceToken: token })
+        .expect(400);
+      const keys = await ctx.redis.keys('applicant-link:*');
+      expect(keys).toHaveLength(1);
+      expect(keys[0]).not.toContain(token);
+      expect(await ctx.redis.get(keys[0])).not.toContain(token);
+      expect(await ctx.redis.ttl(keys[0])).toBeLessThanOrEqual(1800);
+    });
+
+    it('stops emailing an address after five in an hour, without saying so', async () => {
+      await application('ada@example.com');
+      for (let i = 0; i < 7; i += 1) await ask('ada@example.com').expect(200);
+      expect(await ctx.prisma.emailOutbox.count()).toBe(5);
     });
   });
 });

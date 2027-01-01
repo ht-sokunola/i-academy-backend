@@ -1,23 +1,31 @@
 import * as Joi from 'joi';
 import { AI_PROVIDERS, normaliseAiProvider } from './configuration';
 
+/** Real people's data lives in both, so neither may run with a stand-in for a real service. */
+const DEPLOYED = Joi.valid('staging', 'production').required();
+
+/** In a `when`, a plain `valid()` only adds to the values already allowed; this replaces them. */
+const only = (value: string) => Joi.valid(Joi.override, value);
+
 /**
  * Boot-time environment validation.
  * The app refuses to start and names the offending variable when anything is missing or invalid.
  */
 export const envValidationSchema = Joi.object({
-  NODE_ENV: Joi.string()
-    .valid('development', 'test', 'staging', 'production')
-    .default('development'),
+  // No default: an unset value must stop the service, not start it with development's
+  // conveniences (link tokens in responses, API docs, emails to the log).
+  NODE_ENV: Joi.string().valid('development', 'test', 'staging', 'production').required().messages({
+    'any.required': '"NODE_ENV" is required: set it to development, test, staging or production',
+  }),
   PORT: Joi.number().port().default(3009),
   LOG_LEVEL: Joi.string()
     .valid('fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent')
     .default('info'),
   CORS_ORIGINS: Joi.string().allow('').default(''),
   TRUST_PROXY: Joi.number().integer().min(0).default(1),
-  // API docs are off in production unless explicitly enabled (smaller attack surface).
+  // API docs are off in staging and production unless explicitly enabled (smaller attack surface).
   SWAGGER_ENABLED: Joi.boolean().when('NODE_ENV', {
-    is: 'production',
+    is: DEPLOYED,
     then: Joi.boolean().default(false),
     otherwise: Joi.boolean().default(true),
   }),
@@ -71,7 +79,7 @@ export const envValidationSchema = Joi.object({
   PASSWORD_BREACH_CHECK: Joi.string()
     .valid('hibp', 'off')
     .default('hibp')
-    .when('NODE_ENV', { is: 'production', then: Joi.valid('hibp') }),
+    .when('NODE_ENV', { is: DEPLOYED, then: only('hibp') }),
   HIBP_API_URL: Joi.string()
     .uri({ scheme: ['https', 'http'] })
     .default('https://api.pwnedpasswords.com'),
@@ -80,7 +88,7 @@ export const envValidationSchema = Joi.object({
   EMAIL_TRANSPORT: Joi.string()
     .valid('smtp', 'log', 'memory')
     .default('smtp')
-    .when('NODE_ENV', { is: 'production', then: Joi.valid('smtp') }),
+    .when('NODE_ENV', { is: DEPLOYED, then: only('smtp') }),
   SMTP_URL: Joi.string().when('EMAIL_TRANSPORT', {
     is: 'smtp',
     then: Joi.required(),
@@ -88,6 +96,7 @@ export const envValidationSchema = Joi.object({
   }),
   EMAIL_FROM: Joi.string().default('Heirs Tech Academy <no-reply@i-academy.local>'),
   EMAIL_REPLY_TO: Joi.string().allow('').default(''),
+  EMAIL_SUPPORT_ADDRESS: Joi.string().email({ tlds: false }).allow('').default(''),
   // Worker throughput: keep the rate at or below the provider's send limit.
   EMAIL_RATE_PER_SECOND: Joi.number().integer().min(1).max(1000).default(10),
   EMAIL_CONCURRENCY: Joi.number().integer().min(1).max(200).default(5),
@@ -97,7 +106,7 @@ export const envValidationSchema = Joi.object({
   STORAGE_DRIVER: Joi.string()
     .valid('s3', 'memory')
     .default('s3')
-    .when('NODE_ENV', { is: 'production', then: Joi.valid('s3') }),
+    .when('NODE_ENV', { is: DEPLOYED, then: only('s3') }),
   S3_BUCKET_NAME: Joi.string().when('STORAGE_DRIVER', {
     is: 's3',
     then: Joi.required(),
@@ -122,7 +131,7 @@ export const envValidationSchema = Joi.object({
         ? provider
         : helpers.error('any.only');
     })
-    .default('anthropic')
+    .default('google')
     .when('NODE_ENV', { is: 'production', then: Joi.invalid('fake') })
     .messages({
       'any.only': '"AI_PROVIDER" must be one of google, anthropic, openai, azure-openai, fake',
@@ -149,6 +158,9 @@ export const envValidationSchema = Joi.object({
     }),
   // Optional: each provider has a default model. Azure uses the deployment below instead.
   AI_MODEL: Joi.string().allow('').default(''),
+  // Optional: a second model of the same provider (on Azure a second deployment), tried when
+  // the first stays overloaded.
+  AI_FALLBACK_MODEL: Joi.string().allow('').default(''),
   AZURE_OPENAI_ENDPOINT: Joi.string()
     .uri({ scheme: ['https'] })
     .when('AI_PROVIDER', {
@@ -181,7 +193,6 @@ export const envValidationSchema = Joi.object({
   ASSESSMENT_AUTOGEN_QUESTION_TYPE: Joi.string()
     .valid('multiple_choice', 'true_false', 'mixed')
     .default('multiple_choice'),
-  ASSESSMENT_AUTOGEN_NUM_QUESTIONS: Joi.number().integer().min(1).max(100).default(20),
   ASSESSMENT_AUTOGEN_TIME_LIMIT_MINUTES: Joi.number().integer().min(1).max(600).default(30),
   ASSESSMENT_AUTOGEN_PASSING_SCORE: Joi.number().integer().min(0).max(100).default(50),
   ASSESSMENT_AUTOGEN_MAX_ATTEMPTS: Joi.number().integer().min(1).max(10).default(1),

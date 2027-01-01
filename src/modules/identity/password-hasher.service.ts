@@ -2,6 +2,9 @@ import { Injectable } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import { compare as bcryptCompare } from 'bcryptjs';
 
+/** Stored when an account has no password yet; it can never verify. */
+export const NO_PASSWORD = '!no-password';
+
 const BCRYPT_HASH = /^\$2[aby]\$\d{2}\$/;
 
 /**

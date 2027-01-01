@@ -6,6 +6,15 @@ export type Difficulty = (typeof DIFFICULTIES)[number];
 
 export const TRUE_FALSE_OPTIONS = ['True', 'False'] as const;
 
+/** The two parts of an entry test, in the order applicants meet them. */
+export const SECTIONS = ['track_knowledge', 'aptitude'] as const;
+export type Section = (typeof SECTIONS)[number];
+
+export interface Topic {
+  title: string;
+  description: string;
+}
+
 /** What staff asked for. */
 export interface GenerationSpec {
   /** A course identifier such as `comptia_a`, or a track name. */
@@ -20,6 +29,12 @@ export interface GenerationSpec {
   variant: string;
   trackName: string | null;
   syllabusTitles: string[];
+  /** The part of an entry test being written; null for a test without sections. */
+  section: Section | null;
+  /** When given, every question must be on one of these and labelled with its title. */
+  topics: Topic[];
+  /** How many questions of the same test come before these. */
+  offset: number;
 }
 
 export interface GeneratedQuestion {
@@ -58,13 +73,31 @@ export class GenerationError extends Error {
   }
 }
 
-/** Writes the questions for an assessment. Claude in production; canned questions in tests. */
+/** Writes the questions for an assessment: the AI provider in force, or canned ones in tests. */
 export abstract class QuestionGenerator {
   abstract generate(spec: GenerationSpec): Promise<GeneratedQuestion[]>;
 }
 
 /** Fewer usable questions than this share of the request counts as a failed generation. */
 const MIN_USABLE_SHARE = 0.8;
+
+/**
+ * The chosen topic a label names, whatever its case. A label that goes on to describe the topic
+ * ("APIs: HTTP and REST") still names it; the longest match wins, so "APIs: testing" can be a
+ * topic of its own beside "APIs".
+ */
+function chosenTopic(label: string, topics: readonly Topic[]): string | undefined {
+  const given = label.toLowerCase();
+  return topics
+    .map(({ title }) => title)
+    .filter((title) => {
+      const name = title.toLowerCase();
+      return (
+        given === name || (given.startsWith(name) && /^\s*[:(–—-]/.test(given.slice(name.length)))
+      );
+    })
+    .sort((a, b) => b.length - a.length)[0];
+}
 
 /**
  * Keeps only questions that can be marked: known type, a right answer that is one of the
@@ -101,6 +134,11 @@ export function checkQuestions(
     }
     if (!correctAnswer) continue;
 
+    const label = item.topic.trim();
+    const topic = spec.topics.length ? chosenTopic(label, spec.topics) : label;
+    // Staff chose the topics; a question on anything else is not what they asked for.
+    if (topic === undefined) continue;
+
     seen.add(fingerprint);
     usable.push({
       type,
@@ -109,7 +147,7 @@ export function checkQuestions(
       correctAnswer,
       explanation: item.explanation.trim(),
       difficulty: item.difficulty.trim() || spec.difficulty,
-      topic: item.topic.trim().slice(0, 200) || spec.courseType,
+      topic: (topic || spec.courseType).slice(0, 200),
     });
     if (usable.length === spec.numQuestions) break;
   }

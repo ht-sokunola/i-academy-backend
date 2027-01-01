@@ -11,6 +11,10 @@
       {
         "include": "modules/email/templates/*.html",
         "watchAssets": true
+      },
+      {
+        "include": "modules/certificates/fonts/*",
+        "watchAssets": true
       }
     ]
   }

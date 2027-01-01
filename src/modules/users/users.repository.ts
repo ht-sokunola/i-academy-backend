@@ -68,6 +68,19 @@ export class UsersRepository extends PrismaRepository {
     return this.db.user.count({ where: { role } });
   }
 
+  listByRole(role: Role): Promise<UserWithProfile[]> {
+    return this.db.user.findMany({
+      where: { role },
+      include: withProfile,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+  }
+
+  /** Held until the transaction ends, so two runs cannot both find no super admin. */
+  async lockSuperAdmins(): Promise<void> {
+    await this.db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('first-super-admin'))`;
+  }
+
   /**
    * A tutor or trainer account needs a tutor profile to appear on the tutors list and be put
    * on a track. Safe to call twice: an existing profile is left as it is.

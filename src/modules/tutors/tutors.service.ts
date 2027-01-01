@@ -215,7 +215,7 @@ export class TutorsService extends PrismaRepository {
     const tutor = await this.require(id);
     // The account side goes through the users service, which checks the email is free, ends
     // stale sessions and keeps the rules on who may change whom.
-    if (input.email || input.firstName || input.lastName || input.phone) {
+    if (input.email || input.firstName || input.lastName || input.phone !== undefined) {
       await this.users.update(actor, tutor.userId, {
         email: input.email,
         firstName: input.firstName,

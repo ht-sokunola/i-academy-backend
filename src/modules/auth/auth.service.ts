@@ -9,7 +9,7 @@ import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import type { AuthConfig, SecurityConfig } from '../../config';
 import { RateLimiterService } from '../../core/cache/rate-limiter.service';
 import { CLOCK, Clock } from '../../core/clock/clock';
-import { UserStatus } from '../../generated/prisma/enums';
+import { Role, UserStatus } from '../../generated/prisma/enums';
 import { AccountMailer } from '../identity/account-mailer.service';
 import { AuthUser, signInBlock, toAuthUser } from '../identity/account-state';
 import { PasswordHasher } from '../identity/password-hasher.service';
@@ -24,6 +24,12 @@ import type { AccessTokenClaims } from './jwt-payload';
 export interface ClientMeta {
   ip?: string;
   userAgent?: string;
+  /**
+   * Told which account the request is for as soon as one is found, before anything can refuse
+   * it, so the audit log can name the account on a failed sign-in as well as a successful one.
+   * Never called for an address with no account.
+   */
+  identify?: (account: { id: string; email: string; role: Role }) => void;
 }
 
 export interface TokenPair {
@@ -40,8 +46,17 @@ export interface LoginResult extends TokenPair {
 const LOCKED_MESSAGE =
   'Your account has been locked after too many failed sign-in attempts. Reset your password to regain access.';
 
-const invalidCredentials = (message = 'Email or password is incorrect.') =>
-  new DomainError(ErrorCode.INVALID_CREDENTIALS, message, HttpStatus.UNAUTHORIZED);
+/**
+ * The one answer to every failed password sign-in: no such account, wrong password, or an
+ * account that is (or has just been) locked. It mentions locking to everyone, so it helps the
+ * owner of a locked account without telling anyone else that the account exists.
+ */
+const invalidCredentials = () =>
+  new DomainError(
+    ErrorCode.INVALID_CREDENTIALS,
+    'Email or password is incorrect. After several failed attempts an account is locked until its password is reset.',
+    HttpStatus.UNAUTHORIZED,
+  );
 const accountLocked = () =>
   new DomainError(ErrorCode.ACCOUNT_LOCKED, LOCKED_MESSAGE, HttpStatus.LOCKED);
 const linkInvalid = () =>
@@ -88,10 +103,12 @@ export class AuthService {
       );
     }
     const user = await this.users.findByEmail(email);
-    if (user?.status === UserStatus.LOCKED) throw accountLocked();
+    if (user) meta.identify?.(user);
 
     const passwordOk = await this.hasher.verify(user?.passwordHash, password);
-    if (!user || !passwordOk) {
+    // A locked account gets the same answer whatever the password: saying "locked" only to the
+    // right one would let someone carry on guessing after the lock. Its owner was emailed.
+    if (!user || !passwordOk || user.status === UserStatus.LOCKED) {
       // Only an active account counts failures; otherwise a pending applicant could be locked
       // and then "unlocked" into an active account by a password reset.
       if (user?.status === UserStatus.ACTIVE) await this.recordFailure(user);
@@ -139,6 +156,7 @@ export class AuthService {
         `No account found for this ${provider} email. Please contact your administrator.`,
       );
     }
+    meta.identify?.(user);
     if (user.status === UserStatus.LOCKED) throw accountLocked();
     this.assertMaySignIn(user);
     await this.users.update(user.id, { lastLogin: this.clock.now() });
@@ -154,11 +172,12 @@ export class AuthService {
     if (!result.ok) throw DomainError.unauthenticated('Your session has ended. Sign in again.');
     const user = await this.users.findById(result.userId);
     if (!user) throw DomainError.unauthenticated();
+    meta.identify?.(user);
     return this.tokenPair(user, result.session);
   }
 
   async logout(user: AuthenticatedUser): Promise<void> {
-    await this.sessions.revoke(user.sessionId, 'logout');
+    await this.sessions.revokeSignIn(user.sessionId, 'logout');
   }
 
   async me(current: AuthenticatedUser): Promise<AuthUser> {
@@ -186,7 +205,57 @@ export class AuthService {
     await this.applyReset(raw, hash);
   }
 
+  /** The signed-in person's own password. They stay signed in here and are signed out elsewhere. */
+  async changePassword(current: AuthenticatedUser, given: string, password: string): Promise<void> {
+    const limit = await this.rateLimiter.hit(`change-password:${current.id}`, 5, 900);
+    if (!limit.allowed) {
+      throw DomainError.tooMany(
+        ErrorCode.RATE_LIMITED,
+        'Too many attempts. Wait a few minutes and try again.',
+        limit.retryAfterSeconds,
+      );
+    }
+    const user = await this.users.findById(current.id);
+    if (!user) throw DomainError.unauthenticated();
+    if (!(await this.hasher.verify(user.passwordHash, given))) {
+      throw DomainError.validation(
+        'currentPassword',
+        'This is not your current password. If you have never set one, sign out and choose "Forgot password?".',
+      );
+    }
+    if (given === password) {
+      throw DomainError.validation(
+        'password',
+        'Choose a password different from your current one.',
+      );
+    }
+    await this.passwordPolicy.assertAcceptable(password);
+    const emailId = await this.applyChange(
+      user,
+      current.sessionId,
+      await this.hasher.hash(password),
+    );
+    await this.mailer.dispatch([emailId]);
+  }
+
   // ─── transactions ───
+
+  /** Older reset links stop working too: one may sit in a mailbox someone else can read. */
+  @Transactional()
+  private async applyChange(
+    user: UserAccount,
+    sessionId: string,
+    passwordHash: string,
+  ): Promise<string> {
+    await this.users.update(user.id, { passwordHash, failedLoginAttempts: 0 });
+    await this.tokens.revokeAll(user.id);
+    await this.sessions.revokeAllForUser(user.id, 'password_changed', sessionId);
+    return this.mailer.queuePasswordChanged({
+      id: user.id,
+      email: user.email,
+      firstName: user.profile?.firstName,
+    });
+  }
 
   @Transactional()
   private async issueReset(user: UserAccount): Promise<string> {
@@ -227,21 +296,13 @@ export class AuthService {
 
   // ─── helpers ───
 
-  private async recordFailure(user: UserAccount): Promise<never> {
+  /** Counts a wrong password, and locks the account at the limit. The owner hears by email. */
+  private async recordFailure(user: UserAccount): Promise<void> {
     const failures = await this.users.incrementFailedAttempts(user.id);
-    if (failures >= this.auth.maxFailedLogins) {
-      const emailId = await this.lock(user);
-      await this.mailer.dispatch([emailId]);
-      this.logger.warn({ userId: user.id }, 'Account locked after repeated failed sign-ins');
-      throw accountLocked();
-    }
-    const remaining = this.auth.maxFailedLogins - failures;
-    if (remaining <= 2) {
-      throw invalidCredentials(
-        `Email or password is incorrect. You have ${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} left before your account is locked.`,
-      );
-    }
-    throw invalidCredentials();
+    if (failures < this.auth.maxFailedLogins) return;
+    const emailId = await this.lock(user);
+    await this.mailer.dispatch([emailId]);
+    this.logger.warn({ userId: user.id }, 'Account locked after repeated failed sign-ins');
   }
 
   private assertMaySignIn(user: UserAccount): void {

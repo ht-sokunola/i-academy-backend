@@ -2,6 +2,7 @@ import request from 'supertest';
 import { MemoryObjectStorage } from '../src/core/storage/memory-object-storage';
 import { ObjectStorage } from '../src/core/storage/object-storage';
 import { Role, StudentStatus, TrackStatus } from '../src/generated/prisma/enums';
+import { ResourcesService } from '../src/modules/resources/resources.service';
 import {
   auth,
   createTestApp,
@@ -186,6 +187,51 @@ describe('Resources', () => {
     expect(resource.url).toBe(`memory://files/${key}?expiresIn=43200`);
     const stored = await ctx.prisma.resource.findUniqueOrThrow({ where: { id: resource.id } });
     expect(stored.url).toBe(key);
+  });
+
+  it('refuses another track’s file named by its full bucket address', async () => {
+    // Older rows hold the bucket's address, so the service reads that form as a stored file.
+    const service = ctx.app.get<ResourcesService, { bucket: string }>(ResourcesService);
+    const before = service.bucket;
+    service.bucket = 'academy-files';
+    try {
+      const address = (key: string) => `https://academy-files.s3.eu-west-1.amazonaws.com/${key}`;
+      const theirs = (await upload(admin, cloud).expect(200)).body.data.key as string;
+      const mine = (await upload(tutor, cyber).expect(200)).body.data.key as string;
+
+      const asFile = await api()
+        .post('/api/v1/resources')
+        .set(as(tutor))
+        .send(link(cyber, { type: 'PDF', url: address(theirs) }))
+        .expect(400);
+      expect(asFile.body.field).toBe('url');
+      const asThumbnail = await api()
+        .post('/api/v1/resources')
+        .set(as(tutor))
+        .send(link(cyber, { thumbnail: address(theirs) }))
+        .expect(400);
+      expect(asThumbnail.body.field).toBe('thumbnail');
+
+      const resource = await create(tutor, link(cyber, { type: 'PDF', url: mine }));
+      await api()
+        .patch(`/api/v1/resources/${resource.id}`)
+        .set(as(tutor))
+        .send({ url: address(theirs) })
+        .expect(400);
+      await api()
+        .patch(`/api/v1/resources/${resource.id}`)
+        .set(as(tutor))
+        .send({ thumbnail: address(theirs) })
+        .expect(400);
+      expect(storage.files.has(theirs)).toBe(true);
+      expect(storage.files.has(mine)).toBe(true);
+
+      // The track's own file is fine in either form, and so is a link to somewhere else.
+      await create(tutor, link(cyber, { type: 'PDF', url: address(mine) }));
+      await create(tutor, link(cyber, { thumbnail: 'https://img.example.com/cover.png' }));
+    } finally {
+      service.bucket = before;
+    }
   });
 
   it('changes and removes material, cleaning up files it no longer uses', async () => {

@@ -9,6 +9,7 @@ import {
   instant,
   list,
   MeetingProvider,
+  MeetingProviderError,
   NewCall,
   NewTime,
   record,
@@ -27,11 +28,23 @@ const utc = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 const length = (start: Date, end: Date) =>
   Math.max(1, Math.round((end.getTime() - start.getTime()) / 60_000));
 
+/** Any one of these lets the app create a meeting (granular and classic scope names). */
+const CREATE_SCOPES = new Set([
+  'meeting:write:meeting',
+  'meeting:write:meeting:admin',
+  'meeting:write',
+  'meeting:write:admin',
+]);
+
 /** Zoom through a Server-to-Server OAuth app; meetings belong to the app owner (`me`). */
 export class ZoomProvider implements MeetingProvider {
   constructor(private readonly credentials: ZoomCredentials) {}
 
   private async token(): Promise<string> {
+    return text(await this.signIn(), 'access_token', SERVICE);
+  }
+
+  private async signIn(): Promise<Record<string, unknown> | null> {
     const { account_id, client_id, client_secret } = this.credentials;
     const basic = Buffer.from(`${client_id}:${client_secret}`).toString('base64');
     const reply = await call(
@@ -44,11 +57,25 @@ export class ZoomProvider implements MeetingProvider {
       },
       { signIn: true },
     );
-    return text(reply, 'access_token', SERVICE);
+    return reply;
   }
 
+  /**
+   * Signing in proves the credentials only. Zoom lists the app's scopes with the token, so a
+   * connection that could never schedule a meeting is refused here, not at the first session.
+   */
   async verify(): Promise<void> {
-    await this.token();
+    const reply = await this.signIn();
+    text(reply, 'access_token', SERVICE);
+    const scopes = typeof reply?.scope === 'string' ? reply.scope.split(/\s+/) : [];
+    if (scopes.length > 0 && !scopes.some((scope) => CREATE_SCOPES.has(scope))) {
+      throw new MeetingProviderError(
+        'Zoom accepted the credentials, but the app may not create meetings. In the Zoom App ' +
+          'Marketplace, add the scope "meeting:write:meeting:admin" (or "meeting:write:admin") ' +
+          'to the Server-to-Server OAuth app, then test again.',
+        true,
+      );
+    }
   }
 
   async create(input: NewCall): Promise<CreatedCall> {

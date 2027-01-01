@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { portalLinks, type PortalLinks } from '../../common/utils/portal-links';
 import type { AppConfig, EmailConfig } from '../../config';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import type { EntryTest } from '../assessments/distributions.service';
@@ -27,6 +28,19 @@ export function formatDuration(minutes: number): string {
   return rest === 0 ? plural(hours, 'hour') : `${plural(hours, 'hour')} ${plural(rest, 'minute')}`;
 }
 
+/** Whole calendar months from one date to another. */
+export function wholeMonths(from: Date, to: Date): number {
+  return (
+    (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + (to.getUTCMonth() - from.getUTCMonth())
+  );
+}
+
+/** "Cybersecurity Training Programme", or just "Training Programme" with no track to name. */
+export function programmeName(application: { track: { name: string } | null }): string {
+  const track = application.track?.name.trim();
+  return track ? `${track} Training Programme` : 'Training Programme';
+}
+
 // Fixed text written here, never caller input, so it goes into the email unescaped.
 const PROCTORED_GUIDANCE = [
   '<li>Ensure your camera and microphone are on and stay on for the whole assessment</li>',
@@ -38,7 +52,7 @@ const UNPROCTORED_GUIDANCE =
 /** Queues the emails an application sends as it moves along. Each returns the outbox id. */
 @Injectable()
 export class ApplicationMailer {
-  private readonly webBaseUrl: string;
+  private readonly links: PortalLinks;
   private readonly timeZone: string;
 
   constructor(
@@ -46,7 +60,7 @@ export class ApplicationMailer {
     @Inject(CLOCK) private readonly clock: Clock,
     config: ConfigService,
   ) {
-    this.webBaseUrl = config.getOrThrow<AppConfig>('app').webBaseUrl;
+    this.links = portalLinks(config.getOrThrow<AppConfig>('app').webBaseUrl);
     this.timeZone = config.getOrThrow<EmailConfig>('email').timezone;
   }
 
@@ -55,11 +69,11 @@ export class ApplicationMailer {
   }
 
   trackingUrl(applicationId: string): string {
-    return `${this.webBaseUrl}/application/tracking/${applicationId}`;
+    return this.links.applicationTracking(applicationId);
   }
 
   portalUrl(applicationId: string): string {
-    return `${this.webBaseUrl}/application/portal/${applicationId}`;
+    return this.links.applicationPortal(applicationId);
   }
 
   queueReceived(application: MailedApplication, userId: string | null): Promise<string> {
@@ -97,9 +111,11 @@ export class ApplicationMailer {
       subject: 'Your Assessment is Ready - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        TrackName: trackName,
-        CohortName: application.cohort?.name ?? '',
-        AssessmentTitle: test.title || `${trackName} Application Assessment`,
+        ProgrammeName: programmeName(application),
+        // Rows of a table: a missing one is said to be missing, not left blank.
+        TrackName: trackName || 'Not chosen yet',
+        CohortName: application.cohort?.name ?? 'To be confirmed',
+        AssessmentTitle: test.title || `${trackName} Application Assessment`.trim(),
         AssessmentUrl: this.trackingUrl(application.id),
         OpensAt: opensLater ? this.dateTime(test.availableFrom!) : 'Available now',
         ClosesAt: test.availableUntil ? this.dateTime(test.availableUntil) : 'No fixed deadline',
@@ -127,7 +143,7 @@ export class ApplicationMailer {
       subject: 'Reminder: Your Assessment is Still Pending - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        TrackName: application.track?.name ?? '',
+        ProgrammeName: programmeName(application),
         AssessmentUrl: this.trackingUrl(application.id),
         AssessmentDeadline: this.dateTime(closesAt),
         DaysRemaining: plural(days, 'day'),
@@ -143,7 +159,7 @@ export class ApplicationMailer {
       subject: 'Assessment Deadline Passed - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        TrackName: application.track?.name ?? '',
+        ProgrammeName: programmeName(application),
         AssessmentDeadline: closedAt ? this.dateTime(closedAt) : 'the published deadline',
       },
     });
@@ -165,7 +181,7 @@ export class ApplicationMailer {
       subject: 'Your Assessment Results - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        TrackName: application.track?.name ?? '',
+        ProgrammeName: programmeName(application),
         ResultsPortalUrl: this.trackingUrl(application.id),
         AssessmentScore: `${result.correctAnswers} / ${result.totalQuestions}`,
         AssessmentGrade: `${result.passed ? 'Pass' : 'Fail'} (${result.passingScore}% required)`,
@@ -184,11 +200,16 @@ export class ApplicationMailer {
       subject: 'Congratulations! Admission Offer - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        Year: this.cohortYear(application),
-        TrackName: application.track?.name ?? '',
-        CohortName: application.cohort?.name ?? '',
-        AcceptedApplicants: String(counts.accepted),
-        TotalApplicants: String(counts.total),
+        OfferSummary: application.cohort
+          ? `an offer to join ${application.cohort.name} of our ${programmeName(application)}`
+          : `an offer to join our ${programmeName(application)}`,
+        // The tally is only said when there is one: an application outside a form has none.
+        SelectionNote:
+          counts.total > 0 && counts.accepted > 0
+            ? `You should be very proud of your achievement of being amongst the ${plural(counts.accepted, 'participant')} selected for this cohort out of ${plural(counts.total, 'applicant')}.`
+            : 'You should be very proud of this achievement.',
+        // Where the offer is accepted or declined: nothing else happens until it is.
+        PortalUrl: this.portalUrl(application.id),
       },
     });
   }
@@ -200,14 +221,13 @@ export class ApplicationMailer {
       subject: 'Application Update - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        TrackName: application.track?.name ?? '',
-        SelectedTrack: application.cohort?.name ?? '',
+        ProgrammeName: programmeName(application),
       },
     });
   }
 
+  /** The admission letter, sent when the offer is accepted: what to send in, and where. */
   queueOnboarding(application: MailedApplication, userId: string): Promise<string> {
-    const cohortName = application.cohort?.name ?? '';
     return this.outbox.enqueue({
       template: 'onboarding',
       to: application.applicantEmail,
@@ -215,35 +235,33 @@ export class ApplicationMailer {
       subject: 'Onboarding Details - Welcome to Heirs Tech Academy!',
       data: {
         ...this.common(application),
-        ...this.cohortDates(application),
-        Year: this.cohortYear(application),
-        TrackName: application.track?.name ?? cohortName,
-        CohortName: cohortName,
-        ApplicantTrack: cohortName,
-        OnboardingDeadline: '',
+        ProgrammeName: programmeName(application),
+        AdmissionSummary: this.admissionSummary(application),
         OnboardingFormUrl: this.portalUrl(application.id),
-        OrientationDate: '',
-        OrientationTime: '',
       },
     });
   }
 
-  queueOnboardingComplete(application: MailedApplication): Promise<string> {
-    const cohortName = application.cohort?.name ?? '';
-    const trackName = application.track?.name ?? cohortName;
+  /**
+   * Sent when the applicant hands in their onboarding form and documents. It says they were
+   * received and will be reviewed, nothing more: the welcome goes out when the student is
+   * enrolled, from the students module.
+   */
+  queueOnboardingReceived(
+    application: MailedApplication,
+    counts: { documents: number },
+  ): Promise<string> {
     return this.outbox.enqueue({
-      template: 'onboarding-complete',
+      template: 'onboarding-received',
       to: application.applicantEmail,
-      subject: 'Onboarding Complete - Welcome to Heirs Tech Academy!',
+      subject: 'Onboarding Documents Received - Heirs Tech Academy',
       data: {
         ...this.common(application),
-        ...this.cohortDates(application),
-        Year: this.cohortYear(application),
-        TrackName: trackName,
-        CohortName: cohortName,
-        ApplicantTrack: trackName,
-        OrientationDate: '',
-        LoginUrl: `${this.webBaseUrl}/login`,
+        ProgrammeName: programmeName(application),
+        ReceivedSummary: counts.documents
+          ? `your onboarding form and ${plural(counts.documents, 'document')}`
+          : 'your onboarding form',
+        PortalUrl: this.portalUrl(application.id),
       },
     });
   }
@@ -273,21 +291,23 @@ export class ApplicationMailer {
     };
   }
 
-  private cohortYear(application: MailedApplication): string {
-    return application.cohort ? String(application.cohort.startDate.getUTCFullYear()) : '';
-  }
-
-  private cohortDates(application: MailedApplication): Record<string, string> {
+  /**
+   * One sentence saying what the applicant was admitted to, built from what the application
+   * really has: a track, a cohort and its dates may each be missing, and a sentence with a
+   * hole in it is worse than a shorter one.
+   */
+  private admissionSummary(application: MailedApplication): string {
+    const track = application.track?.name.trim();
     const cohort = application.cohort;
-    if (!cohort) return { CohortStartDate: '', CohortEndDate: '', CohortDuration: '' };
-    const months =
-      (cohort.endDate.getUTCFullYear() - cohort.startDate.getUTCFullYear()) * 12 +
-      (cohort.endDate.getUTCMonth() - cohort.startDate.getUTCMonth());
-    return {
-      CohortStartDate: this.date(cohort.startDate),
-      CohortEndDate: this.date(cohort.endDate),
-      CohortDuration: String(months),
-    };
+    if (!cohort) {
+      return track
+        ? `You have been admitted into the ${track} track.`
+        : 'Your place on the programme has been confirmed.';
+    }
+    const where = track ? `the ${track} track of ${cohort.name}` : cohort.name;
+    const months = wholeMonths(cohort.startDate, cohort.endDate);
+    const length = months >= 1 ? ` for ${plural(months, 'month')},` : '';
+    return `You have been admitted into ${where}, which runs${length} from ${this.date(cohort.startDate)} to ${this.date(cohort.endDate)}.`;
   }
 
   private date(value: Date): string {

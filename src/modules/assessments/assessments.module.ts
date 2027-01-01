@@ -1,6 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ASSESSMENTS_QUEUE } from '../../core/queue/queue.constants';
+import { AiProviderModule } from '../ai-provider/ai-provider.module';
 import { AssessmentGenerationService } from './assessment-generation.service';
 import { AssessmentProvisioningService } from './assessment-provisioning.service';
 import { AssessmentsController } from './assessments.controller';
@@ -17,7 +18,7 @@ import { SessionsService } from './sessions.service';
  * whose `:id` would otherwise match them.
  */
 @Module({
-  imports: [BullModule.registerQueue({ name: ASSESSMENTS_QUEUE })],
+  imports: [AiProviderModule, BullModule.registerQueue({ name: ASSESSMENTS_QUEUE })],
   controllers: [DistributionsController, SessionsController, AssessmentsController],
   providers: [
     AssessmentsService,

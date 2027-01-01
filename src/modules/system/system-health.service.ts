@@ -5,7 +5,7 @@ import type { Queue } from 'bullmq';
 import Redis from 'ioredis';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { AppConfig, AssessmentConfig, EmailConfig, StorageConfig } from '../../config';
+import type { AppConfig, EmailConfig, StorageConfig } from '../../config';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import {
   APPLICATIONS_QUEUE,
@@ -16,6 +16,7 @@ import {
   NOTICES_QUEUE,
 } from '../../core/queue/queue.constants';
 import { REDIS } from '../../core/redis/redis.constants';
+import { AiProviderService } from '../ai-provider/ai-provider.service';
 import { DOCUMENTS_QUEUE } from '../documents/documents.constants';
 
 /** Every queue the worker process consumes. */
@@ -64,6 +65,7 @@ export class SystemHealthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly aiProvider: AiProviderService,
     @Inject(REDIS) private readonly redis: Redis,
     @InjectQueue(EMAIL_DISPATCH_QUEUE) email: Queue,
     @InjectQueue(MAINTENANCE_QUEUE) maintenance: Queue,
@@ -77,15 +79,15 @@ export class SystemHealthService {
   }
 
   async detail() {
-    const [database, redis, queues, migrations, meetingProvider, version] = await Promise.all([
+    const [database, redis, queues, migrations, meetingProvider, ai, version] = await Promise.all([
       probe(() => this.prisma.$queryRaw`SELECT 1`),
       probe(() => this.redis.ping()),
       Promise.all(this.queues.map((queue) => this.queue(queue))),
       this.migrations(),
       this.meetingProvider(),
+      this.ai(),
       this.version(),
     ]);
-    const ai = this.config.getOrThrow<AssessmentConfig>('assessment').ai;
     const failedJobs = queues.reduce((sum, queue) => sum + (queue.failed ?? 0), 0);
     // One worker process consumes every queue, so it is connected when any queue has a worker.
     const known = queues.filter((queue) => queue.workers !== null);
@@ -116,7 +118,7 @@ export class SystemHealthService {
       // Which service is chosen, by name. Never how it is reached or what it is signed in with.
       email: { transport: this.config.getOrThrow<EmailConfig>('email').transport },
       storage: { driver: this.config.getOrThrow<StorageConfig>('storage').driver },
-      ai: { provider: ai.provider, configured: ai.provider === 'fake' || ai.apiKey.length > 0 },
+      ai,
       meetings: { provider: meetingProvider },
     };
   }
@@ -204,6 +206,15 @@ export class SystemHealthService {
       return row?.provider ?? 'none';
     } catch {
       return null;
+    }
+  }
+
+  /** The provider in force: the super admin's saved choice, or the environment settings. */
+  private async ai(): Promise<{ provider: string | null; configured: boolean }> {
+    try {
+      return await withTimeout(this.aiProvider.summary());
+    } catch {
+      return { provider: null, configured: false };
     }
   }
 

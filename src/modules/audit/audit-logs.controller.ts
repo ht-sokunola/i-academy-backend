@@ -132,8 +132,10 @@ const ADMIN_COLUMNS = {
  *  - every entry made by a super admin;
  *  - every entry whose path names a super admin's account (their user id);
  *  - every entry on a system route (roles and permissions, the meeting provider, system health);
- *  - sign-in, password and token requests made by nobody signed in (`/auth/...` with no actor):
- *    they cannot be told apart from a super admin's own;
+ *  - `/auth/...` requests with no account on them (an attempt on an unknown address, a password
+ *    reset, a rejected token): they cannot be told apart from a super admin's own. A sign-in
+ *    that names its account is shown like any other entry, so an admin sees the sign-ins of
+ *    everyone but a super admin;
  *  - the IP address and user agent of every entry.
  */
 @ApiTags('audit-logs')

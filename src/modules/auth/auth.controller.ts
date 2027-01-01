@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Ip, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Ip,
+  Post,
+  Res,
+} from '@nestjs/common';
 import { VERSION_NEUTRAL } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -9,21 +19,28 @@ import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { Authenticated } from '../../common/decorators/roles.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import type { AppConfig } from '../../config';
+import type { Response } from 'express';
+import { auditActor } from '../audit/audit.middleware';
 import type { AuthUser } from '../identity/account-state';
+import { ApplicantLinkService } from './applicant-link.service';
 import { ApplicantRegistrationService } from './applicant-registration.service';
-import { AuthService, LoginResult, TokenPair } from './auth.service';
+import { AuthService, ClientMeta, LoginResult, TokenPair } from './auth.service';
 import {
+  ApplicantLinkDto,
+  ChangePasswordDto,
   ForgotPasswordDto,
   GoogleLoginDto,
   MicrosoftLoginDto,
   LoginDto,
   LogoutDto,
   NonceDto,
+  OpenApplicantLinkDto,
   RefreshDto,
   RegisterApplicantDto,
   ResetPasswordDto,
 } from './dto/auth.dto';
 import {
+  ApplicantAccessDto,
   AuthUserDto,
   LoginResponseDto,
   MessageDto,
@@ -36,6 +53,16 @@ import { JwtKeysService } from './jwt-keys.service';
 /** Credential and email-sending endpoints are throttled tightly per client. */
 const SENSITIVE = { default: { limit: 10, ttl: 60_000 } };
 
+/**
+ * Where the request came from, plus the hook that puts the account on its audit row: a sign-in
+ * carries no access token, so nothing else would say whose it was.
+ */
+const clientMeta = (res: Response, ip: string, userAgent?: string): ClientMeta => ({
+  ip,
+  userAgent,
+  identify: (account) => auditActor(res, account),
+});
+
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
@@ -44,6 +71,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly applicants: ApplicantRegistrationService,
+    private readonly applicantLinks: ApplicantLinkService,
     config: ConfigService,
   ) {
     const env = config.getOrThrow<AppConfig>('app').env;
@@ -59,9 +87,10 @@ export class AuthController {
   login(
     @Body() dto: LoginDto,
     @Ip() ip: string,
+    @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') ua?: string,
   ): Promise<LoginResult> {
-    return this.auth.login(dto.email, dto.password, { ip, userAgent: ua });
+    return this.auth.login(dto.email, dto.password, clientMeta(res, ip, ua));
   }
 
   @Public()
@@ -73,9 +102,10 @@ export class AuthController {
   googleLogin(
     @Body() dto: GoogleLoginDto,
     @Ip() ip: string,
+    @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') ua?: string,
   ): Promise<LoginResult> {
-    return this.auth.googleLogin(dto.idToken, { ip, userAgent: ua });
+    return this.auth.googleLogin(dto.idToken, clientMeta(res, ip, ua));
   }
 
   @Public()
@@ -87,9 +117,10 @@ export class AuthController {
   microsoftLogin(
     @Body() dto: MicrosoftLoginDto,
     @Ip() ip: string,
+    @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') ua?: string,
   ): Promise<LoginResult> {
-    return this.auth.microsoftLogin(dto.idToken, { ip, userAgent: ua });
+    return this.auth.microsoftLogin(dto.idToken, clientMeta(res, ip, ua));
   }
 
   @Public()
@@ -104,9 +135,10 @@ export class AuthController {
   refresh(
     @Body() dto: RefreshDto,
     @Ip() ip: string,
+    @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') ua?: string,
   ): Promise<TokenPair> {
-    return this.auth.refresh(dto.refreshToken, { ip, userAgent: ua });
+    return this.auth.refresh(dto.refreshToken, clientMeta(res, ip, ua));
   }
 
   @ApiBearerAuth()
@@ -154,18 +186,38 @@ export class AuthController {
     return { message: 'Password updated successfully' };
   }
 
+  @ApiBearerAuth()
+  @Authenticated()
+  @Throttle(SENSITIVE)
+  @Post('change-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Change your own password. Signs you out everywhere else and emails you a notice.',
+  })
+  @ApiOkResponse({ type: MessageDto })
+  async changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+  ): Promise<MessageDto> {
+    await this.auth.changePassword(user, dto.currentPassword, dto.password);
+    return { message: 'Password changed' };
+  }
+
   @Public()
   @Throttle(SENSITIVE)
   @Post('register-applicant')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Start an application: emails a link to the application form' })
+  @ApiOperation({
+    summary:
+      'Start an application: emails a link to the application form, or to the application when there is one already (always answers the same way)',
+  })
   @ApiOkResponse({ type: RegisterApplicantResponseDto })
   async registerApplicant(
     @Body() dto: RegisterApplicantDto,
   ): Promise<RegisterApplicantResponseDto> {
-    const link = await this.applicants.register(dto.email, dto.password);
-    const message = 'A verification link has been sent to your email address.';
-    if (!this.exposeDevTokens) return { message };
+    const link = await this.applicants.register(dto.email);
+    const message = 'Check your email: we have sent you a link to continue.';
+    if (!this.exposeDevTokens || !link) return { message };
     return {
       message,
       nonceToken: link.rawToken,
@@ -173,6 +225,33 @@ export class AuthController {
       cohortId: link.cohortId,
       expiresAt: link.expiresAt.toISOString(),
     };
+  }
+
+  @Public()
+  @Throttle(SENSITIVE)
+  @Post('applicant-link')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Email an applicant a link to their application (always answers the same way)',
+  })
+  @ApiOkResponse({ type: MessageDto })
+  async requestApplicantLink(@Body() dto: ApplicantLinkDto): Promise<MessageDto> {
+    await this.applicantLinks.request(dto.email);
+    return {
+      message: 'If an application was made with that email address, we have sent it a link.',
+    };
+  }
+
+  @Public()
+  @Throttle(SENSITIVE)
+  @Post('applicant-link/open')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Use an emailed applicant link: which application it opens. Works once.',
+  })
+  @ApiOkResponse({ type: ApplicantAccessDto })
+  openApplicantLink(@Body() dto: OpenApplicantLinkDto): Promise<ApplicantAccessDto> {
+    return this.applicantLinks.open(dto.token);
   }
 
   @Public()

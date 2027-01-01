@@ -22,11 +22,16 @@ import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
-import { Role, StudentStatus, UserStatus } from '../../generated/prisma/enums';
+import { ApplicationStatus, Role, StudentStatus, UserStatus } from '../../generated/prisma/enums';
 import { documentFileName } from '../applications/document-names';
+import { checkEnrolment, enrolmentBlockedMessage } from '../applications/onboarding-documents';
+import { isAssessmentEligible } from '../assessments/eligibility';
+import { SessionsService } from '../assessments/sessions.service';
+import { NO_PASSWORD } from '../identity/password-hasher.service';
 import { MeetingAttendance } from '../meetings/meeting-attendance.service';
 import { AtRiskService } from './at-risk.service';
 import { StudentAccess, type StudentRelation, taughtBy } from './student-access.service';
+import { StudentMailer } from './student-mailer.service';
 import { studentSummaryInclude, StudentSummaryService } from './student-summary.service';
 import type {
   CreateStudentDto,
@@ -49,6 +54,11 @@ const detailInclude = {
 const ANYONE_CLOSE: StudentRelation[] = ['admin', 'teacher', 'self'];
 const OWNER: StudentRelation[] = ['admin', 'self'];
 const ADMIN: StudentRelation[] = ['admin'];
+/** Statuses that say the onboarding documents are in order. */
+const NEEDS_DOCUMENTS = new Set<StudentStatus>([
+  StudentStatus.ONBOARDING_ACCEPTED,
+  StudentStatus.ENROLLED,
+]);
 const MAX_DOCUMENTS = 30;
 /** The most rows one export returns. Beyond it the caller is told to narrow the filters. */
 export const EXPORT_LIMIT = 5000;
@@ -75,6 +85,8 @@ export class StudentsService extends PrismaRepository {
     private readonly storage: ObjectStorage,
     private readonly attendance: MeetingAttendance,
     private readonly risk: AtRiskService,
+    private readonly mailer: StudentMailer,
+    private readonly assessmentSessions: SessionsService,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {
     super(txHost);
@@ -175,6 +187,7 @@ export class StudentsService extends PrismaRepository {
   /** Identity documents go to the student and to admins, not to their teachers. */
   private async detail(id: string, relation: StudentRelation) {
     const row = await this.db.student.findUniqueOrThrow({ where: { id }, include: detailInclude });
+    const application = relation === 'teacher' ? null : await this.applicationOf(row);
     return {
       ...(await this.summary.present(row)),
       graduationDate: row.graduationDate?.toISOString() ?? null,
@@ -203,6 +216,24 @@ export class StudentsService extends PrismaRepository {
                 url: await this.storage.signedUrl(doc.fileKey, DOCUMENT_URL_TTL_SECONDS),
               })),
             ),
+      // What the student sent in during onboarding. These are kept on their application, not
+      // in `documents` above, so they are listed apart, each with the admin's review of it.
+      onboardingDocuments: await Promise.all(
+        (application?.documents ?? [])
+          .filter((doc) => doc.reviewStatus !== null)
+          .map(async (doc) => ({
+            id: doc.id,
+            fileName: doc.fileName,
+            fileType: doc.fileType,
+            documentType: expectedTypeOf(doc),
+            uploadedAt: doc.uploadedAt.toISOString(),
+            url: await this.storage.signedUrl(doc.fileKey, DOCUMENT_URL_TTL_SECONDS),
+            reviewStatus: doc.reviewStatus,
+            reviewedAt: doc.reviewedAt?.toISOString() ?? null,
+            rejectionReason: doc.rejectionReason,
+            automaticCheckStatus: doc.ocrStatus,
+          })),
+      ),
     };
   }
 
@@ -235,12 +266,13 @@ export class StudentsService extends PrismaRepository {
   // ── Creating and changing ──────────────────────────────────────────────────
 
   async create(input: CreateStudentDto) {
-    const id = await this.insert(input);
+    const { id, emailIds } = await this.insert(input);
+    await this.mailer.dispatch(emailIds);
     return this.detail(id, 'admin');
   }
 
   @Transactional()
-  private async insert(input: CreateStudentDto): Promise<string> {
+  private async insert(input: CreateStudentDto): Promise<{ id: string; emailIds: string[] }> {
     const user = await this.db.user.findUnique({
       where: { id: input.userId },
       select: { student: { select: { id: true } } },
@@ -255,12 +287,14 @@ export class StudentsService extends PrismaRepository {
     }
     await this.assertNumberFree(input.studentNumber);
     await this.assertPlacement(input.cohortId ?? null, input.trackId ?? null);
+    const status = input.status ?? StudentStatus.ENROLLED;
+    if (NEEDS_DOCUMENTS.has(status)) await this.assertNotApplying(input.userId);
     const student = await this.db.student.create({
       data: {
         userId: input.userId,
         studentNumber: input.studentNumber,
         enrollmentDate: input.enrollmentDate,
-        status: input.status ?? StudentStatus.ENROLLED,
+        status,
         cohortId: input.cohortId ?? null,
         trackId: input.trackId ?? null,
         graduationDate: input.graduationDate ?? null,
@@ -272,7 +306,8 @@ export class StudentsService extends PrismaRepository {
         data: contactRows(student.id, input.emergencyContacts),
       });
     }
-    return student.id;
+    const emailIds = student.status === StudentStatus.ENROLLED ? await this.enrolled(student) : [];
+    return { id: student.id, emailIds };
   }
 
   /** An admin may change anything. A student may change their own emergency contacts, nothing else. */
@@ -286,12 +321,15 @@ export class StudentsService extends PrismaRepository {
         throw DomainError.forbidden('You can change your emergency contacts only.');
       }
     }
-    await this.change(student.id, input);
+    await this.mailer.dispatch(await this.change(student.id, input));
     return this.detail(student.id, relation);
   }
 
+  /** Returns the emails to hand to the worker once the change is committed. */
   @Transactional()
-  private async change(id: string, input: UpdateStudentDto): Promise<void> {
+  private async change(id: string, input: UpdateStudentDto): Promise<string[]> {
+    // Two requests changing one student wait for each other, so each sees the other's status.
+    await this.db.$queryRaw`SELECT id FROM students WHERE id = ${id}::uuid FOR UPDATE`;
     const current = await this.db.student.findUniqueOrThrow({ where: { id } });
     if (input.studentNumber && input.studentNumber !== current.studentNumber) {
       await this.assertNumberFree(input.studentNumber);
@@ -301,6 +339,13 @@ export class StudentsService extends PrismaRepository {
         input.cohortId ?? current.cohortId,
         input.trackId ?? current.trackId,
       );
+    }
+    const status = input.status;
+    if (status && status !== current.status && NEEDS_DOCUMENTS.has(status)) {
+      await this.assertDocumentsApproved({
+        ...current,
+        trackId: input.trackId ?? current.trackId,
+      });
     }
     await this.db.student.update({
       where: { id },
@@ -314,18 +359,94 @@ export class StudentsService extends PrismaRepository {
         extras: input.extras === null ? {} : (input.extras as Prisma.InputJsonValue | undefined),
       },
     });
-    if (input.status === StudentStatus.ENROLLED) {
-      // Enrolment is the point at which a waiting applicant must be able to sign in.
-      await this.db.user.updateMany({
-        where: { id: current.userId, status: UserStatus.PENDING },
-        data: { status: UserStatus.ACTIVE },
-      });
-    }
     if (input.emergencyContacts) {
       await this.db.emergencyContact.deleteMany({ where: { studentId: id } });
       await this.db.emergencyContact.createMany({
         data: contactRows(id, input.emergencyContacts),
       });
+    }
+    if (!status || status === current.status) return [];
+    if (!isAssessmentEligible(status)) {
+      // Withdrawn, graduated or sent back to onboarding: their cohort's assessments are no
+      // longer theirs, from now, so nothing reminds them (see `releaseLeavers`).
+      await this.assessmentSessions.releaseLeavers(current.userId);
+    }
+    return status === StudentStatus.ENROLLED ? this.enrolled(current) : [];
+  }
+
+  /**
+   * What becoming enrolled means, by whichever route (decision 41): the account can sign in,
+   * and the student is welcomed by email, once ever.
+   */
+  private async enrolled(student: { id: string; userId: string }): Promise<string[]> {
+    // Enrolment is the point at which a waiting applicant must be able to sign in.
+    await this.db.user.updateMany({
+      where: { id: student.userId, status: UserStatus.PENDING },
+      data: { status: UserStatus.ACTIVE },
+    });
+    const emailId = await this.mailer.queueEnrolled(student.id);
+    return emailId ? [emailId] : [];
+  }
+
+  /**
+   * Nobody is verified or enrolled past their documents (decision 45), whatever status they
+   * come from. An admin who needs to move someone on uploads what is missing for them and
+   * reviews it. A student added by hand, with no application, was never asked for any.
+   */
+  private async assertDocumentsApproved(student: {
+    id: string;
+    userId: string;
+    trackId: string | null;
+  }): Promise<void> {
+    const { email } = await this.db.user.findUniqueOrThrow({
+      where: { id: student.userId },
+      select: { email: true },
+    });
+    const application = await this.db.application.findFirst({
+      where: {
+        OR: [
+          { student: { id: student.id } },
+          {
+            applicantEmail: { equals: email, mode: 'insensitive' },
+            status: ApplicationStatus.ADMISSION_ACCEPTED,
+          },
+        ],
+      },
+      orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
+      select: { documents: true },
+    });
+    if (!application) return;
+    const track = student.trackId
+      ? await this.db.track.findUnique({ where: { id: student.trackId }, select: { name: true } })
+      : null;
+    const check = checkEnrolment(application.documents, track?.name);
+    if (!check.ready) {
+      throw DomainError.conflict(
+        ErrorCode.DOCUMENTS_NOT_APPROVED,
+        enrolmentBlockedMessage(check),
+        'status',
+      );
+    }
+  }
+
+  /** Someone with an application is enrolled through it, not around it. */
+  private async assertNotApplying(userId: string): Promise<void> {
+    const { email } = await this.db.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { email: true },
+    });
+    const open = await this.db.application.count({
+      where: {
+        applicantEmail: { equals: email, mode: 'insensitive' },
+        status: { notIn: [ApplicationStatus.REJECTED, ApplicationStatus.ADMISSION_REJECTED] },
+      },
+    });
+    if (open) {
+      throw DomainError.conflict(
+        ErrorCode.DOCUMENTS_NOT_APPROVED,
+        'This person has an application. Admit them and review their documents there.',
+        'userId',
+      );
     }
   }
 
@@ -422,7 +543,7 @@ export class StudentsService extends PrismaRepository {
           role: Role.STUDENT,
           status: UserStatus.ACTIVE,
           // No password: an imported graduate chooses one through "forgot password".
-          passwordHash: '!no-password',
+          passwordHash: NO_PASSWORD,
           profile: { create: profile },
         },
       });
@@ -500,25 +621,77 @@ export class StudentsService extends PrismaRepository {
     return this.detail(student.id, relation);
   }
 
-  /** The onboarding documents a student sent with their application, and how each check went. */
+  /**
+   * The onboarding documents a student sent with their application, and where each stands on
+   * the two separate questions asked of it:
+   *
+   * - `review`: what an admin decided (`pending`, `approved`, `rejected`). This is the status
+   *   of the document.
+   * - `automaticCheck`: what the automatic reading made of the file (`pending`, `completed`,
+   *   `failed`, `skipped`), which is advice for the reviewer and may never have run.
+   *
+   * `reviewSummary` and `automaticCheckSummary` count them. The flat `ocrStatus`,
+   * `reviewStatus` and `summary` fields are the same facts under their older names, kept so a
+   * portal built before the split keeps working.
+   */
   async documentVerification(idOrUserId: string, user: AuthenticatedUser) {
     const { student } = await this.access.open(idOrUserId, user, ADMIN);
-    const application = await this.latestApplication(student.userId);
+    const application = await this.applicationOf(student);
     const docs = application?.documents ?? [];
     const withStatus = (status: string) => docs.filter((doc) => doc.ocrStatus === status);
     const reviewed = (status: string) => docs.filter((doc) => doc.reviewStatus === status).length;
     const mismatch = (doc: (typeof docs)[number]) =>
       (doc.ocrMetadata as { typeMismatch?: unknown } | null)?.typeMismatch === true;
     const completed = withStatus('completed');
+    const automaticCheckSummary = {
+      total: docs.length,
+      completed: completed.length,
+      failed: withStatus('failed').length,
+      pending: withStatus('pending').length,
+      skipped: withStatus('skipped').length,
+      allSigned: application
+        ? completed.length > 0 && completed.every((doc) => doc.signatureDetected === true)
+        : true,
+      hasTypeMismatch: docs.some(mismatch),
+    };
+    const track = student.trackId
+      ? await this.db.track.findUnique({ where: { id: student.trackId }, select: { name: true } })
+      : null;
     return {
       applicationId: application?.id ?? null,
+      /** What still stands between this student and enrolment. Null with no application. */
+      enrolment: application ? checkEnrolment(docs, track?.name) : null,
       documents: await Promise.all(
         docs.map(async (doc) => ({
           id: doc.id,
           fileKey: doc.fileKey,
           fileName: doc.fileName,
           fileType: doc.fileType,
+          documentType: expectedTypeOf(doc),
           url: await this.storage.signedUrl(doc.fileKey, DOCUMENT_URL_TTL_SECONDS),
+          uploadedAt: doc.uploadedAt.toISOString(),
+          // Null for a file an admin attached to the application: it is not reviewed.
+          review: doc.reviewStatus
+            ? {
+                status: doc.reviewStatus,
+                reviewedAt: doc.reviewedAt?.toISOString() ?? null,
+                rejectionReason: doc.rejectionReason,
+              }
+            : null,
+          // Null when the file was never put forward for the automatic check.
+          automaticCheck: doc.ocrStatus
+            ? {
+                status: doc.ocrStatus,
+                error: doc.ocrError,
+                detectedType: doc.classifiedType,
+                confidence: doc.classificationConf,
+                signatureDetected: doc.signatureDetected,
+                signatureConfidence: doc.signatureConf,
+                typeMismatch: mismatch(doc),
+                processedAt: doc.ocrProcessedAt?.toISOString() ?? null,
+              }
+            : null,
+          // The same facts under their older, flat names.
           ocrStatus: doc.ocrStatus,
           ocrError: doc.ocrError,
           classifiedType: doc.classifiedType,
@@ -527,35 +700,27 @@ export class StudentsService extends PrismaRepository {
           signatureConf: doc.signatureConf,
           typeMismatch: mismatch(doc),
           ocrProcessedAt: doc.ocrProcessedAt?.toISOString() ?? null,
-          uploadedAt: doc.uploadedAt.toISOString(),
           reviewStatus: doc.reviewStatus,
           reviewedAt: doc.reviewedAt?.toISOString() ?? null,
           rejectionReason: doc.rejectionReason,
         })),
       ),
-      summary: {
-        total: docs.length,
-        completed: completed.length,
-        failed: withStatus('failed').length,
-        pending: withStatus('pending').length,
-        skipped: withStatus('skipped').length,
-        allSigned: application
-          ? completed.length > 0 && completed.every((doc) => doc.signatureDetected === true)
-          : true,
-        hasTypeMismatch: docs.some(mismatch),
-      },
       reviewSummary: {
+        total: docs.filter((doc) => doc.reviewStatus !== null).length,
         pendingReview: reviewed('pending'),
         approved: reviewed('approved'),
         rejected: reviewed('rejected'),
       },
+      automaticCheckSummary,
+      /** The automatic check's counts under their older name. Not the review. */
+      summary: automaticCheckSummary,
     };
   }
 
   /** Puts the student's PDFs back in line for the document check. */
   async recheckDocuments(idOrUserId: string, user: AuthenticatedUser) {
     const { student } = await this.access.open(idOrUserId, user, ADMIN);
-    const application = await this.latestApplication(student.userId);
+    const application = await this.applicationOf(student);
     if (!application) throw DomainError.notFound('No application found for this student');
     const pdfs = application.documents.filter(
       (doc) => doc.fileType === 'application/pdf' || doc.fileName.toLowerCase().endsWith('.pdf'),
@@ -568,15 +733,28 @@ export class StudentsService extends PrismaRepository {
     return { queued: pdfs.length, message: `Queued ${pdfs.length} document(s) for verification` };
   }
 
-  private async latestApplication(userId: string) {
+  /**
+   * The application a student came from, with its documents: the one their record names, or,
+   * for a record made before that link existed, the latest one under their email address.
+   */
+  private async applicationOf(student: { id: string; userId: string }) {
+    const select = {
+      id: true,
+      documents: { orderBy: [{ uploadedAt: 'desc' }, { id: 'desc' }] },
+    } satisfies Prisma.ApplicationSelect;
+    const linked = await this.db.application.findFirst({
+      where: { student: { id: student.id } },
+      select,
+    });
+    if (linked) return linked;
     const user = await this.db.user.findUniqueOrThrow({
-      where: { id: userId },
+      where: { id: student.userId },
       select: { email: true },
     });
     return this.db.application.findFirst({
       where: { applicantEmail: { equals: user.email, mode: 'insensitive' } },
       orderBy: [{ submittedAt: 'desc' }, { id: 'desc' }],
-      select: { id: true, documents: { orderBy: [{ uploadedAt: 'desc' }, { id: 'desc' }] } },
+      select,
     });
   }
 
@@ -616,6 +794,12 @@ export class StudentsService extends PrismaRepository {
     );
     return { html, studentNumber: row.studentNumber };
   }
+}
+
+/** What the applicant was asked to upload ("passport"), when the upload said. */
+function expectedTypeOf(doc: { ocrMetadata: unknown }): string | null {
+  const expected = (doc.ocrMetadata as { expectedType?: unknown } | null)?.expectedType;
+  return typeof expected === 'string' && expected ? expected : null;
 }
 
 /** A photo sent as base64, checked to be a real image, as a `data:` address for the card. */

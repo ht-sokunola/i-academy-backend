@@ -15,7 +15,12 @@ import {
   GenerationError,
   type GenerationSpec,
   QuestionGenerator,
+  type Section,
 } from './generator/question-generator';
+import { syllabusTopics } from './topics';
+import { APPLICATION_VARIANT } from './variant';
+
+type SectionQuestion = GeneratedQuestion & { section: Section | null };
 
 /** How many syllabus titles go to the generator as context. */
 const MAX_SYLLABUS_TITLES = 20;
@@ -62,7 +67,16 @@ export class AssessmentGenerationService extends PrismaRepository {
       data: { status: AssessmentTaskStatus.PROCESSING, startedAt: this.clock.now() },
     });
 
-    const spec: GenerationSpec = {
+    const syllabus = syllabusTopics(assessment.track?.syllabus);
+    const entryTest =
+      assessment.knowledgeQuestions !== null && assessment.aptitudeQuestions !== null;
+    // A track test keeps to the topics staff chose. Anything else in `focusAreas` is guidance.
+    const chosen = new Set(assessment.focusAreas);
+    const topics =
+      entryTest || assessment.variant === APPLICATION_VARIANT
+        ? []
+        : syllabus.filter(({ title }) => chosen.has(title));
+    const whole: GenerationSpec = {
       courseType: assessment.courseType,
       difficulty: assessment.difficulty,
       questionType: assessment.questionType,
@@ -71,12 +85,29 @@ export class AssessmentGenerationService extends PrismaRepository {
       focusAreas: assessment.focusAreas,
       variant: assessment.variant,
       trackName: assessment.track?.name ?? null,
-      syllabusTitles: syllabusTitles(assessment.track?.syllabus),
+      syllabusTitles: syllabus.slice(0, MAX_SYLLABUS_TITLES).map(({ title }) => title),
+      section: null,
+      topics,
+      offset: 0,
     };
+    const parts: GenerationSpec[] = entryTest
+      ? [
+          { ...whole, section: 'track_knowledge', numQuestions: assessment.knowledgeQuestions! },
+          {
+            ...whole,
+            section: 'aptitude',
+            numQuestions: assessment.aptitudeQuestions!,
+            offset: assessment.knowledgeQuestions!,
+          },
+        ]
+      : [whole];
 
-    let questions: GeneratedQuestion[];
+    let questions: SectionQuestion[];
     try {
-      questions = await this.generator.generate(spec);
+      const written = await Promise.all(parts.map((part) => this.generator.generate(part)));
+      questions = written.flatMap((list, index) =>
+        list.map((question) => ({ ...question, section: parts[index].section })),
+      );
     } catch (err) {
       const failure =
         err instanceof GenerationError
@@ -96,7 +127,7 @@ export class AssessmentGenerationService extends PrismaRepository {
   private async store(
     taskId: string,
     assessmentId: string,
-    questions: GeneratedQuestion[],
+    questions: SectionQuestion[],
   ): Promise<void> {
     const now = this.clock.now();
     // A retried job must not leave two sets behind.
@@ -114,6 +145,7 @@ export class AssessmentGenerationService extends PrismaRepository {
         explanation: question.explanation,
         difficulty: question.difficulty,
         topic: question.topic,
+        section: question.section,
       })),
     });
     await this.db.assessment.update({
@@ -163,14 +195,4 @@ export class AssessmentGenerationService extends PrismaRepository {
     });
     return rows.map((row) => row.id);
   }
-}
-
-function syllabusTitles(syllabus: unknown): string[] {
-  if (!Array.isArray(syllabus)) return [];
-  return syllabus
-    .map((item: unknown) =>
-      typeof item === 'object' && item !== null && 'title' in item ? String(item.title) : '',
-    )
-    .filter(Boolean)
-    .slice(0, MAX_SYLLABUS_TITLES);
 }

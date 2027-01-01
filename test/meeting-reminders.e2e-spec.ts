@@ -15,10 +15,11 @@ import {
 // Wednesday 20 January 2027, noon in Lagos (11:00 UTC). The reminder goes out 60 minutes ahead.
 const NOW = '2027-01-20T12:00:00+01:00';
 const ALL_ON = {
-  email_notifications: true,
-  sms_notifications: false,
-  push_notifications: true,
-  weekly_reports: true,
+  email_enabled: true,
+  update_emails: true,
+  reminder_emails: true,
+  result_emails: true,
+  inbox_copy_emails: false,
 };
 
 describe('Meeting reminders', () => {
@@ -189,6 +190,42 @@ describe('Meeting reminders', () => {
     expect(await sweep()).toBe(0);
   });
 
+  it('leaves out a student who has withdrawn since they were invited', async () => {
+    await create();
+    await ctx.prisma.student.update({
+      where: { userId: ada.id },
+      data: { status: StudentStatus.WITHDRAWN },
+    });
+    ctx.clock.set('2027-01-21T08:00:00.000Z');
+    expect(await sweep()).toBe(3);
+    expect(await remindersTo(ada.email)).toEqual([]);
+    expect(await remindersTo(bola.email)).toHaveLength(1);
+  });
+
+  it('says nothing more to someone who withdrew, unless they were invited by name', async () => {
+    const meeting = await create();
+    const named = await createUser(ctx, Role.STUDENT);
+    await api()
+      .post(`/api/v1/meetings/${meeting.id}/participants`)
+      .set(as(tutor))
+      .send({ email: named.email })
+      .expect(201);
+    await ctx.prisma.student.updateMany({
+      where: { userId: { in: [ada.id, named.id] } },
+      data: { status: StudentStatus.WITHDRAWN },
+    });
+    await move(meeting.id, '2027-01-21T14:00:00.000Z');
+    await api().delete(`/api/v1/meetings/${meeting.id}`).set(as(tutor)).expect(200);
+    await mailed();
+    expect(await emailsTo(ada.email)).toEqual(['meeting-scheduled']);
+    expect(await emailsTo(named.email)).toEqual(['meeting-rescheduled', 'meeting-cancelled']);
+    expect(await emailsTo(bola.email)).toEqual([
+      'meeting-scheduled',
+      'meeting-rescheduled',
+      'meeting-cancelled',
+    ]);
+  });
+
   it('never reminds about a cancelled meeting', async () => {
     const meeting = await create();
     ctx.clock.set('2027-01-21T07:00:00.000Z');
@@ -253,8 +290,8 @@ describe('Meeting reminders', () => {
   });
 
   it('leaves out people who switched reminders, or all optional email, off', async () => {
-    await prefer(ada, { push_notifications: false });
-    await prefer(tutor, { email_notifications: false });
+    await prefer(ada, { reminder_emails: false });
+    await prefer(tutor, { email_enabled: false });
     await create();
     ctx.clock.set('2027-01-21T08:00:00.000Z');
     expect(await sweep()).toBe(2);
@@ -274,8 +311,8 @@ describe('Meeting reminders', () => {
   });
 
   it('keeps invitations, changes and cancellations from people who switched those emails off', async () => {
-    await prefer(ada, { email_notifications: false });
-    await prefer(bola, { push_notifications: false, weekly_reports: false });
+    await prefer(ada, { email_enabled: false });
+    await prefer(bola, { reminder_emails: false, result_emails: false });
     const meeting = await create();
     await move(meeting.id, '2027-01-22T14:00:00.000Z');
     await api().delete(`/api/v1/meetings/${meeting.id}`).set(as(tutor)).expect(200);

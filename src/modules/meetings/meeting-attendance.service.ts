@@ -24,6 +24,16 @@ export const countedPlace = (now: Date) =>
  * saves another figure in the academy's attendance settings.
  */
 export const DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE = 75;
+/**
+ * How many marked sessions a student needs before attendance can count against them. Below
+ * this, one absence out of one session would read as "0%" and flag someone on their first week.
+ */
+export const DEFAULT_AT_RISK_MIN_MARKED_SESSIONS = 3;
+/**
+ * The share of their concluded assessments a student must have passed; below it they are at
+ * risk. Kept with the attendance rules because the two together are the at-risk definition.
+ */
+export const DEFAULT_AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE = 50;
 /** The row of `meeting_attendance_settings` that holds the academy-wide rules. */
 export const GLOBAL_ATTENDANCE_SCOPE = 'global';
 
@@ -52,6 +62,29 @@ export interface AttendedSession {
 export const attendanceRate = (attended: number, marked: number): number | null =>
   marked ? Math.round((attended / marked) * 100) : null;
 
+/** The academy-wide figures that decide who is at risk. A meeting's override never changes them. */
+export interface AtRiskRules {
+  /** `course_min_attendance_percentage`. */
+  courseMinimum: number;
+  /** `at_risk_min_marked_sessions`. */
+  minMarkedSessions: number;
+  /** `at_risk_min_assessment_pass_percentage`. */
+  assessmentPassPercentage: number;
+}
+
+/**
+ * The one attendance check: enough marked sessions to judge by, and a rounded rate below the
+ * course minimum. Exactly the minimum is not below it. The at-risk list and the attendance
+ * overview's "below the minimum" list both ask this, so they cannot disagree about a student.
+ */
+export const belowCourseMinimum = (
+  tally: AttendanceTally,
+  rules: Pick<AtRiskRules, 'courseMinimum' | 'minMarkedSessions'>,
+): boolean => {
+  const rate = attendanceRate(tally.attended, tally.marked);
+  return rate !== null && tally.marked >= rules.minMarkedSessions && rate < rules.courseMinimum;
+};
+
 const NONE: AttendanceTally = { attended: 0, marked: 0 };
 
 /**
@@ -68,17 +101,30 @@ export class MeetingAttendance extends PrismaRepository {
   }
 
   /**
-   * The course minimum in force: the academy's saved figure, else the default. A meeting's own
-   * override never changes it.
+   * The at-risk figures in force: the academy's saved ones, else the defaults. A meeting's own
+   * override never changes them.
    */
-  async courseMinimum(): Promise<number> {
+  async atRiskRules(): Promise<AtRiskRules> {
     const row = await this.db.meetingAttendanceSetting.findUnique({
       where: { scopeKey: GLOBAL_ATTENDANCE_SCOPE },
       select: { values: true },
     });
-    const saved = (row?.values as { course_min_attendance_percentage?: unknown } | null)
-      ?.course_min_attendance_percentage;
-    return typeof saved === 'number' ? saved : DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE;
+    const saved = (row?.values ?? {}) as Record<string, unknown>;
+    const number = (key: string, fallback: number): number => {
+      const value = saved[key];
+      return typeof value === 'number' ? value : fallback;
+    };
+    return {
+      courseMinimum: number(
+        'course_min_attendance_percentage',
+        DEFAULT_COURSE_MIN_ATTENDANCE_PERCENTAGE,
+      ),
+      minMarkedSessions: number('at_risk_min_marked_sessions', DEFAULT_AT_RISK_MIN_MARKED_SESSIONS),
+      assessmentPassPercentage: number(
+        'at_risk_min_assessment_pass_percentage',
+        DEFAULT_AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE,
+      ),
+    };
   }
 
   /** Each person's tally, by user id. Someone with no marked place is not in the map. */

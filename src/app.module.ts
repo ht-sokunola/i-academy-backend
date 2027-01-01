@@ -11,6 +11,7 @@ import { CoreModule } from './core/core.module';
 import { HealthModule } from './core/health/health.module';
 import { AppThrottlerGuard } from './core/throttling/app-throttler.guard';
 import { ThrottlingModule } from './core/throttling/throttling.module';
+import { AiProviderModule } from './modules/ai-provider/ai-provider.module';
 import { ApplicationFormsModule } from './modules/application-forms/application-forms.module';
 import { AssessmentsModule } from './modules/assessments/assessments.module';
 import { AuditModule } from './modules/audit/audit.module';
@@ -44,6 +45,7 @@ import { UsersModule } from './modules/users/users.module';
     ThrottlingModule,
     HealthModule,
     AuditModule,
+    AiProviderModule,
     AuthModule,
     UsersModule,
     RolePermissionsModule,

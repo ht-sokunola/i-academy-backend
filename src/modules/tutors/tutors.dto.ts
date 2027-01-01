@@ -135,7 +135,13 @@ export class UpdateTutorDto extends TutorProfileFields {
 
   @ApiPropertyOptional() @IsOptional() @PlainText() @IsString() @Length(1, 100) firstName?: string;
   @ApiPropertyOptional() @IsOptional() @PlainText() @IsString() @Length(1, 100) lastName?: string;
-  @ApiPropertyOptional() @IsOptional() @Trim() @IsString() @Length(6, 20) phone?: string;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Null removes the number' })
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @Length(6, 20)
+  phone?: string | null;
 }
 
 export class UpdateAvailabilityDto {

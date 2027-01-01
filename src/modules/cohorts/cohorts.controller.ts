@@ -50,7 +50,10 @@ export class CohortsController {
   }
 
   @Post()
-  @ApiOperation({ summary: 'Create a cohort. Activating it completes the cohort that was active.' })
+  @ApiOperation({
+    summary:
+      'Create a cohort. Making it active while another is needs completeActiveCohort: true (409 ACTIVE_COHORT_EXISTS without it), from a super admin if the active one has not reached its end date (403).',
+  })
   @ApiCreatedResponse({ type: CohortDto })
   create(@Body() dto: CreateCohortDto, @CurrentUser() user: AuthenticatedUser): Promise<CohortDto> {
     return this.cohorts.create(dto, user);
@@ -92,9 +95,16 @@ export class CohortsController {
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Change a cohort' })
+  @ApiOperation({
+    summary:
+      'Change a cohort. Making it active while another is needs completeActiveCohort: true (409 ACTIVE_COHORT_EXISTS without it). Before its end date, only a super admin can end an active cohort (403).',
+  })
   @ApiOkResponse({ type: CohortDto })
-  update(@Param('id', ParseId) id: string, @Body() dto: UpdateCohortDto): Promise<CohortDto> {
-    return this.cohorts.update(id, dto);
+  update(
+    @Param('id', ParseId) id: string,
+    @Body() dto: UpdateCohortDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<CohortDto> {
+    return this.cohorts.update(id, dto, user);
   }
 }

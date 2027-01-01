@@ -7,6 +7,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import { CohortStatus, StudentStatus, TrackStatus } from '../../generated/prisma/enums';
 import type {
   AddTutorsDto,
+  ReplaceTutorsDto,
   CreateTrackDto,
   ListTracksQueryDto,
   SyllabusItemDto,
@@ -100,11 +101,7 @@ export class TracksService extends PrismaRepository {
   /** Adds tutors to the track; a tutor already on it keeps their place and gets the new role. */
   async addTutors(id: string, input: AddTutorsDto): Promise<TrackDto> {
     await this.require(id);
-    const ids = [...new Set(input.tutors.map((t) => t.tutorId))];
-    const found = await this.db.tutor.count({ where: { id: { in: ids } } });
-    if (found !== ids.length) {
-      throw DomainError.validation('tutors', 'One of the tutors chosen no longer exists.');
-    }
+    await this.assertTutorsExist(input);
     await this.db.$transaction(
       input.tutors.map((t) =>
         this.db.trackTutor.upsert({
@@ -115,6 +112,33 @@ export class TracksService extends PrismaRepository {
       ),
     );
     return this.get(id, true);
+  }
+
+  /** Sets the whole list. Someone left out stops teaching the track; someone kept keeps their place. */
+  async replaceTutors(id: string, input: ReplaceTutorsDto): Promise<TrackDto> {
+    await this.require(id);
+    await this.assertTutorsExist(input);
+    await this.db.$transaction([
+      this.db.trackTutor.deleteMany({
+        where: { trackId: id, tutorId: { notIn: input.tutors.map((t) => t.tutorId) } },
+      }),
+      ...input.tutors.map((t) =>
+        this.db.trackTutor.upsert({
+          where: { trackId_tutorId: { trackId: id, tutorId: t.tutorId } },
+          create: { trackId: id, tutorId: t.tutorId, role: t.role ?? null },
+          update: { role: t.role ?? null },
+        }),
+      ),
+    ]);
+    return this.get(id, true);
+  }
+
+  private async assertTutorsExist(input: ReplaceTutorsDto): Promise<void> {
+    const ids = [...new Set(input.tutors.map((t) => t.tutorId))];
+    const found = await this.db.tutor.count({ where: { id: { in: ids } } });
+    if (found !== ids.length) {
+      throw DomainError.validation('tutors', 'One of the tutors chosen no longer exists.');
+    }
   }
 
   /** Tracks are archived, never deleted: students and applications keep pointing at them. */

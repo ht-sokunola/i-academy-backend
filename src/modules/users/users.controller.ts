@@ -28,6 +28,7 @@ import { MessageDto } from '../auth/dto/auth.responses';
 import {
   CreateUserDto,
   ListUsersQueryDto,
+  UpdateOwnProfileDto,
   UpdateRoleDto,
   UpdateStatusDto,
   UpdateUserDto,
@@ -59,13 +60,15 @@ export class UsersController {
     return paged(result.users, result.pagination, { counts: result.counts });
   }
 
+  @Roles(...ADMIN_ROLES)
   @Post()
   @ApiOperation({
-    summary: 'Create a user (super admin). Staff and tutors are emailed a set-up link.',
+    summary:
+      'Create a user. An admin can add trainers only. Staff and tutors are emailed a set-up link.',
   })
   @ApiCreatedResponse({ type: UserDto })
-  create(@Body() dto: CreateUserDto): Promise<UserDto> {
-    return this.users.create(dto);
+  create(@CurrentUser() actor: AuthenticatedUser, @Body() dto: CreateUserDto): Promise<UserDto> {
+    return this.users.createAs(actor, dto);
   }
 
   @Authenticated()
@@ -74,6 +77,19 @@ export class UsersController {
   @ApiOkResponse({ type: UserDto })
   me(@CurrentUser() user: AuthenticatedUser): Promise<UserDto> {
     return this.users.get(user.id);
+  }
+
+  @Authenticated()
+  @Patch('me')
+  @ApiOperation({
+    summary: 'Change your own phone number. Nothing else on the account is yours to edit.',
+  })
+  @ApiOkResponse({ type: UserDto })
+  updateMe(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateOwnProfileDto,
+  ): Promise<UserDto> {
+    return this.users.updateOwnPhone(user.id, dto.phone);
   }
 
   @Roles(...ADMIN_ROLES)
@@ -123,7 +139,9 @@ export class UsersController {
   @Authenticated()
   @Post(':id/avatar')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Set a profile picture (your own, or any as an admin)' })
+  @ApiOperation({
+    summary: 'Set a profile picture (your own, or as an admin anyone’s but another admin’s)',
+  })
   @ApiOkResponse({ type: UserDto })
   uploadAvatar(
     @CurrentUser() actor: AuthenticatedUser,
@@ -135,7 +153,9 @@ export class UsersController {
 
   @Authenticated()
   @Delete(':id/avatar')
-  @ApiOperation({ summary: 'Remove a profile picture (your own, or any as an admin)' })
+  @ApiOperation({
+    summary: 'Remove a profile picture (your own, or as an admin anyone’s but another admin’s)',
+  })
   @ApiOkResponse({ type: UserDto })
   deleteAvatar(
     @CurrentUser() actor: AuthenticatedUser,
@@ -149,8 +169,11 @@ export class UsersController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Email a fresh account set-up link' })
   @ApiOkResponse({ type: MessageDto })
-  async resendInvitation(@Param('id', ParseId) id: string): Promise<MessageDto> {
-    await this.users.resendInvitation(id);
+  async resendInvitation(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseId) id: string,
+  ): Promise<MessageDto> {
+    await this.users.resendInvitation(actor, id);
     return { message: 'Invitation email resent successfully' };
   }
 

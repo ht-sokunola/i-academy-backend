@@ -99,6 +99,18 @@ describe('Tutors', () => {
     await api().post('/api/v1/tutors').set(as(student)).send(tutorBody).expect(403);
   });
 
+  it('clears a phone number, and says what is wrong with one in plain words', async () => {
+    const tutor = await createTutor();
+    const patch = (body: object) =>
+      api().patch(`/api/v1/tutors/${tutor.id}`).set(as(admin)).send(body);
+    const refused = await patch({ phone: '12' }).expect(400);
+    expect(refused.body).toMatchObject({
+      field: 'phone',
+      message: 'Phone must be at least 6 characters.',
+    });
+    expect((await patch({ phone: null }).expect(200)).body.data.user.phone).toBeNull();
+  });
+
   it('refuses a bad time zone and slots that overlap or run backwards', async () => {
     const send = (body: object) =>
       api()
@@ -218,6 +230,36 @@ describe('Tutors', () => {
       .expect(200);
     expect(back.body.data.user.status).toBe(UserStatus.ACTIVE);
     await api().patch(`/api/v1/tutors/${MISSING}`).set(as(admin)).send({ bio: 'x' }).expect(404);
+  });
+
+  it('does not let an admin edit an admin’s account through a tutor record', async () => {
+    const tutor = await createTutor();
+    // The tutor record stays when its account is promoted.
+    await ctx.prisma.user.update({ where: { id: tutor.user.id }, data: { role: Role.ADMIN } });
+    const refused = await api()
+      .patch(`/api/v1/tutors/${tutor.id}`)
+      .set(as(admin))
+      .send({ email: 'someone-else@example.com' })
+      .expect(403);
+    expect(refused.body.message).toBe('Only the super admin can change an admin account.');
+    await api()
+      .patch(`/api/v1/tutors/${tutor.id}`)
+      .set(as(admin))
+      .send({ firstName: 'Renamed' })
+      .expect(403);
+    const account = await ctx.prisma.user.findUniqueOrThrow({
+      where: { id: tutor.user.id },
+      include: { profile: true },
+    });
+    expect(account.email).toBe('bisi@example.com');
+    expect(account.profile?.firstName).toBe('Bisi');
+
+    const owner = await createUser(ctx, Role.SUPER_ADMIN);
+    await api()
+      .patch(`/api/v1/tutors/${tutor.id}`)
+      .set(as(owner))
+      .send({ email: 'bisi.okafor@example.com' })
+      .expect(200);
   });
 
   it('keeps a tutor’s documents, with a category and an expiry', async () => {

@@ -1,6 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { AssessmentConfig } from '../../../config';
+import { Logger } from '@nestjs/common';
+import type { AiSettings } from '../../ai-provider/ai-provider.types';
 import {
   DocumentReader,
   DocumentReadError,
@@ -35,7 +34,6 @@ interface ResponsesReply {
  * https://developers.openai.com/api/docs/guides/structured-outputs
  * https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses
  */
-@Injectable()
 export class OpenAiDocumentReader extends DocumentReader {
   readonly name: string;
   private readonly logger = new Logger(OpenAiDocumentReader.name);
@@ -44,9 +42,11 @@ export class OpenAiDocumentReader extends DocumentReader {
   /** On Azure the model is named by its deployment. */
   private readonly model: string;
 
-  constructor(config: ConfigService) {
+  constructor(
+    { provider, apiKey, model, azure }: AiSettings,
+    private readonly timeoutMs: number,
+  ) {
     super();
-    const { provider, apiKey, model, azure } = config.getOrThrow<AssessmentConfig>('assessment').ai;
     this.name = provider;
     if (provider === 'azure-openai') {
       this.url = `${azure.endpoint.replace(/\/+$/, '')}/openai/v1/responses`;
@@ -67,22 +67,27 @@ export class OpenAiDocumentReader extends DocumentReader {
           { type: 'input_file', filename: 'document.pdf', file_data: dataUrl }
         : { type: 'input_image', image_url: dataUrl };
 
-    const reply = (await postToReader(this.url, this.headers, {
-      model: this.model,
-      store: false,
-      instructions: SYSTEM,
-      input: [
-        { role: 'user', content: [file, { type: 'input_text', text: userPrompt(document) }] },
-      ],
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'document_reading',
-          strict: true,
-          schema: READING_SCHEMA,
+    const reply = (await postToReader(
+      this.url,
+      this.headers,
+      {
+        model: this.model,
+        store: false,
+        instructions: SYSTEM,
+        input: [
+          { role: 'user', content: [file, { type: 'input_text', text: userPrompt(document) }] },
+        ],
+        text: {
+          format: {
+            type: 'json_schema',
+            name: 'document_reading',
+            strict: true,
+            schema: READING_SCHEMA,
+          },
         },
       },
-    })) as ResponsesReply;
+      this.timeoutMs,
+    )) as ResponsesReply;
 
     // Counts only: the reply itself is personal data and is never logged.
     this.logger.log(

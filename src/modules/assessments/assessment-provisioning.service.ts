@@ -37,9 +37,9 @@ interface Window {
 }
 
 /**
- * Keeps one open entry test per track of every active cohort, so an applicant never reaches
- * the assessment step and finds nothing there. It runs when a cohort is activated or its
- * tracks change, when a generation it asked for finishes, and as a periodic repair pass.
+ * Keeps one open entry test per track of the active cohort, and of an upcoming one that is taking
+ * applications, so an applicant never reaches the assessment step and finds nothing there. It
+ * runs when a cohort is activated, opens for applications or has its tracks changed, when a generation it asked for finishes, and as a periodic repair pass.
  * Every run looks at what exists and does only the missing step, so repeating it is harmless.
  */
 @Injectable()
@@ -86,11 +86,16 @@ export class AssessmentProvisioningService extends PrismaRepository {
     return outcomes;
   }
 
-  /** The repair pass: every active cohort, one after the other. */
+  /** The repair pass: every cohort that needs entry tests, one after the other. */
   async provisionActive(): Promise<number> {
     if (!this.settings.enabled) return 0;
     const cohorts = await this.db.cohort.findMany({
-      where: { status: CohortStatus.ACTIVE },
+      where: {
+        OR: [
+          { status: CohortStatus.ACTIVE },
+          { status: CohortStatus.UPCOMING, acceptingApplications: true },
+        ],
+      },
       select: { id: true },
     });
     for (const { id } of cohorts) {
@@ -133,7 +138,10 @@ export class AssessmentProvisioningService extends PrismaRepository {
         },
       },
     });
-    if (!cohort || cohort.status !== CohortStatus.ACTIVE) return { outcomes: [], taskIds: [] };
+    const wanted =
+      cohort?.status === CohortStatus.ACTIVE ||
+      (cohort?.status === CohortStatus.UPCOMING && cohort.acceptingApplications);
+    if (!cohort || !wanted) return { outcomes: [], taskIds: [] };
 
     const now = this.clock.now();
     const trackIds = cohort.tracks.map(({ track }) => track.id);
@@ -152,6 +160,7 @@ export class AssessmentProvisioningService extends PrismaRepository {
         id: true,
         trackId: true,
         status: true,
+        estimatedDuration: true,
         createdAt: true,
         _count: { select: { distributions: true } },
       },
@@ -184,23 +193,21 @@ export class AssessmentProvisioningService extends PrismaRepository {
       );
       if (ready) {
         const window = availabilityWindow(cohort, now);
-        const distribution = await this.distributions.create(
-          {
-            assessment_id: ready.id,
-            cohort_id: cohort.id,
-            track_id: track.id,
-            title: `${track.name} Application Assessment - ${cohort.name}`.slice(0, 255),
-            description: `Application assessment for ${track.name} applicants in ${cohort.name}.`,
-            available_from: window.from.toISOString(),
-            available_until: window.until.toISOString(),
-            target_type: AssessmentTargetType.GROUP,
-            is_proctored: this.settings.proctored,
-            max_attempts: this.settings.maxAttempts,
-            passing_score: this.settings.passingScore,
-            time_limit_minutes: this.settings.timeLimitMinutes,
-          },
-          null,
-        );
+        const distribution = await this.distributions.create({
+          assessment_id: ready.id,
+          cohort_id: cohort.id,
+          track_id: track.id,
+          title: `${track.name} Application Assessment - ${cohort.name}`.slice(0, 255),
+          description: `Application assessment for ${track.name} applicants in ${cohort.name}.`,
+          available_from: window.from.toISOString(),
+          available_until: window.until.toISOString(),
+          target_type: AssessmentTargetType.GROUP,
+          is_proctored: this.settings.proctored,
+          max_attempts: this.settings.maxAttempts,
+          passing_score: this.settings.passingScore,
+          // A cohort can ask for a longer test than the usual time allows for.
+          time_limit_minutes: Math.max(this.settings.timeLimitMinutes, ready.estimatedDuration),
+        });
         await this.distributions.publish(distribution.distribution_id);
         outcomes.push({
           track: track.name,
@@ -233,7 +240,8 @@ export class AssessmentProvisioningService extends PrismaRepository {
           course_type: track.name.slice(0, 120),
           difficulty: this.settings.difficulty,
           question_type: this.settings.questionType,
-          num_questions: this.settings.numQuestions,
+          knowledge_questions: cohort.entryKnowledgeQuestions,
+          aptitude_questions: cohort.entryAptitudeQuestions,
           candidate_level: this.settings.candidateLevel,
           focus_areas: focusAreas(track.syllabus, track.name),
           variant: APPLICATION_VARIANT,

@@ -1,5 +1,11 @@
 import request from 'supertest';
-import { ALL_DEMO_EMAILS, demoEmail, demoId, STUDENTS } from '../scripts/seed-demo/data';
+import {
+  ALL_DEMO_EMAILS,
+  demoEmail,
+  demoId,
+  STUDENTS,
+  UNCERTIFIED_GRADUATE,
+} from '../scripts/seed-demo/data';
 import {
   assertMayRun,
   assertUsablePassword,
@@ -16,6 +22,10 @@ import {
   StudentStatus,
   TrackStatus,
 } from '../src/generated/prisma/enums';
+import {
+  certificateSerial,
+  normalizeCertificateCode,
+} from '../src/modules/certificates/certificate-codes';
 import { PasswordHasher } from '../src/modules/identity/password-hasher.service';
 import {
   auth,
@@ -101,6 +111,9 @@ describe('seed-demo', () => {
     return { superAdmin, track, cohort, student };
   };
 
+  /** As if the seed had run before certificates existed. */
+  const removeCertificates = () => ctx.prisma.certificate.deleteMany();
+
   const signIn = async (email: string): Promise<string> => {
     const res = await login(ctx, email, DEMO_PASSWORD);
     expect(res.status).toBe(200);
@@ -157,11 +170,14 @@ describe('seed-demo', () => {
     expect(afterFirst.tracks).toBe(before.tracks + 3);
     expect(afterFirst.applications).toBe(20);
     expect(afterFirst.meetings).toBe(13);
+    expect(afterFirst.certificates).toBe(4);
+    expect(first.created.certificates).toBe(4);
 
     const snapshot = async () => ({
       users: await ctx.prisma.user.findMany({ orderBy: { id: 'asc' } }),
       students: await ctx.prisma.student.findMany({ orderBy: { id: 'asc' } }),
       meetings: await ctx.prisma.meeting.findMany({ orderBy: { id: 'asc' } }),
+      certificates: await ctx.prisma.certificate.findMany({ orderBy: { id: 'asc' } }),
       marks: await ctx.prisma.meetingParticipant.findMany({
         orderBy: [{ meetingId: 'asc' }, { email: 'asc' }],
       }),
@@ -386,6 +402,142 @@ describe('seed-demo', () => {
     );
     // Nothing was queued for sending.
     expect(await ctx.prisma.emailOutbox.count()).toBe(0);
+  });
+
+  it('issues certificates the way the API would, and never twice', async () => {
+    await realData();
+    await seed();
+    const rows = await ctx.prisma.certificate.findMany({
+      include: { student: { include: { user: { include: { profile: true } } } } },
+      orderBy: { serial: 'asc' },
+    });
+    // Every graduate of the completed cohort but the one kept back for the "issue" screen.
+    const graduates = STUDENTS.filter((student) => student.status === StudentStatus.GRADUATED);
+    expect(rows.map((row) => row.student.user.email).sort()).toEqual(
+      graduates
+        .map((student) => student.email)
+        .filter((email) => email !== UNCERTIFIED_GRADUATE)
+        .sort(),
+    );
+    expect(new Set(rows.map((row) => row.code)).size).toBe(4);
+    for (const row of rows) {
+      expect(row.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
+      expect(normalizeCertificateCode(row.code)).toBe(row.code);
+      expect(row.serial).toBe(certificateSerial(row.issuedAt, Number(row.serial.slice(-6))));
+      expect(row).toMatchObject({
+        status: 'ISSUED',
+        title: 'Certificate of Completion',
+        cohortId: demoId('cohort:past'),
+        cohortName: 'Seeded Demo Cohort (completed)',
+        recipientName: `${row.student.user.profile!.firstName} ${row.student.user.profile!.lastName}`,
+        revokedAt: null,
+      });
+      expect(row.student.status).toBe(StudentStatus.GRADUATED);
+      // Issued a week after the cohort ended, which is in the past.
+      expect(row.issuedAt.getTime()).toBeLessThan(ctx.clock.now().getTime());
+    }
+    // The serials are the next four numbers of the one sequence.
+    const numbers = rows.map((row) => Number(row.serial.slice(-6)));
+    expect(numbers).toEqual([numbers[0], numbers[0] + 1, numbers[0] + 2, numbers[0] + 3]);
+    expect(await ctx.prisma.emailOutbox.count()).toBe(0);
+
+    // Anyone can verify one by its code, and its holder can read it.
+    const [first] = rows;
+    const verified = await api().get(`/api/v1/certificates/verify/${first.code}`);
+    expect(verified.status).toBe(200);
+    expect(verified.body.data).toMatchObject({
+      status: 'ISSUED',
+      serial: first.serial,
+      recipientName: first.recipientName,
+    });
+    const holder = await signIn(first.student.user.email);
+    const own = await api().get('/api/v1/certificates/mine').set(auth(holder));
+    expect(own.body.data).toHaveLength(1);
+    expect(own.body.data[0].serial).toBe(first.serial);
+
+    // The admin sees all four and can print one; a tutor sees those on tracks they teach.
+    const admin = await signIn(demoEmail('admin'));
+    const list = await api().get('/api/v1/certificates').set(auth(admin));
+    expect(list.status).toBe(200);
+    expect(list.body.stats).toEqual({ ISSUED: 4, REVOKED: 0 });
+    const pdf = await api().get(`/api/v1/certificates/${first.id}/pdf`).set(auth(admin));
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers['content-type']).toContain('application/pdf');
+    const tutor = await signIn(demoEmail('tutor'));
+    const tutorUser = await ctx.prisma.user.findUniqueOrThrow({
+      where: { email: demoEmail('tutor') },
+    });
+    const taught = await ctx.prisma.certificate.count({
+      where: { track: { tutors: { some: { tutor: { userId: tutorUser.id } } } } },
+    });
+    expect(taught).toBeGreaterThan(0);
+    expect(taught).toBeLessThan(4);
+    const tutorList = await api().get('/api/v1/certificates').set(auth(tutor));
+    expect(tutorList.body.pagination.total).toBe(taught);
+
+    // The graduate kept back is the one the issue screen offers, and issuing to them through
+    // the API carries the sequence on from the seeded serials.
+    const candidates = await api()
+      .get('/api/v1/certificates/candidates')
+      .query({ cohortId: demoId('cohort:past'), trackId: demoId('track:pd') })
+      .set(auth(admin));
+    expect(candidates.status).toBe(200);
+    expect(candidates.body.data.eligible).toEqual([
+      expect.objectContaining({ studentId: demoId(`student:${UNCERTIFIED_GRADUATE}`) }),
+    ]);
+    const issued = await api()
+      .post('/api/v1/certificates')
+      .set(auth(admin))
+      .send({ studentId: demoId(`student:${UNCERTIFIED_GRADUATE}`) });
+    expect(issued.status).toBe(201);
+    expect(Number((issued.body.data.serial as string).slice(-6))).toBe(numbers[3] + 1);
+
+    // One is revoked. A later seed leaves all of it alone: nothing is reissued or restored.
+    const revoked = await api()
+      .post(`/api/v1/certificates/${rows[1].id}/revoke`)
+      .set(auth(admin))
+      .send({ reason: 'Issued in error.' });
+    expect(revoked.status).toBe(200);
+    const snapshot = () => ctx.prisma.certificate.findMany({ orderBy: { id: 'asc' } });
+    const before = await snapshot();
+    ctx.clock.advance(86_400_000);
+    const again = await seed();
+    expect(again.created.certificates).toBe(0);
+    expect(again.found.certificates).toBe(4);
+    expect(await snapshot()).toEqual(before);
+    expect(before).toHaveLength(5);
+
+    // Removal takes them all, the one issued through the API included.
+    await removeDemo(ctx.prisma);
+    expect(await ctx.prisma.certificate.count()).toBe(0);
+  });
+
+  it('gives no certificate to someone who is no longer a graduate, or already holds one', async () => {
+    await seed();
+    await removeCertificates();
+    const [first, second] = STUDENTS.filter(
+      (student) => student.status === StudentStatus.GRADUATED,
+    );
+    // Since the first seed: one graduate was withdrawn, and another was certified by hand.
+    await ctx.prisma.student.update({
+      where: { id: demoId(`student:${first.email}`) },
+      data: { status: StudentStatus.WITHDRAWN },
+    });
+    const admin = await signIn(demoEmail('admin'));
+    const byHand = await api()
+      .post('/api/v1/certificates')
+      .set(auth(admin))
+      .send({ studentId: demoId(`student:${second.email}`), title: 'Certificate of Merit' });
+    expect(byHand.status).toBe(201);
+
+    const result = await seed();
+    expect(result.created.certificates).toBe(2);
+    const rows = await ctx.prisma.certificate.findMany();
+    expect(rows).toHaveLength(3);
+    expect(rows.some((row) => row.studentId === demoId(`student:${first.email}`))).toBe(false);
+    expect(rows.filter((row) => row.studentId === demoId(`student:${second.email}`))).toEqual([
+      expect.objectContaining({ title: 'Certificate of Merit' }),
+    ]);
   });
 
   it('removes exactly the demo data, including what demo accounts made since', async () => {

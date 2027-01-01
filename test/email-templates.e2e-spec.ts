@@ -117,6 +117,27 @@ describe('Email templates and bulk messages', () => {
     placeholders: ['Name', 'CohortName', 'TrackName'],
   };
 
+  it('never writes to students who have withdrawn', async () => {
+    await student('ada@example.com', 'Ada');
+    const gone = await student('gone@example.com', 'Gone');
+    await ctx.prisma.student.update({
+      where: { userId: gone.id },
+      data: { status: StudentStatus.WITHDRAWN },
+    });
+    for (const target of [
+      { recipientType: 'STUDENTS' },
+      { recipientType: 'COHORT', recipientFilter: { cohortId } },
+      { recipientType: 'TRACK', recipientFilter: { trackId: cloud } },
+    ]) {
+      const res = await api()
+        .post('/api/v1/email-templates/send')
+        .set(as(admin))
+        .send({ subject: 'Hi', body: 'Hello', ...target })
+        .expect(200);
+      expect(res.body.data.totalRecipients).toBe(1);
+    }
+  });
+
   it('keeps templates for admins', async () => {
     const created = await api()
       .post('/api/v1/email-templates')

@@ -14,6 +14,7 @@ import { REDIS } from '../../core/redis/redis.constants';
 import { IDEMPOTENT_KEY } from '../decorators/idempotent.decorator';
 import { DomainError } from '../errors/domain.error';
 import { ErrorCode } from '../errors/error-codes';
+import type { AuthenticatedUser } from '../types/authenticated-user';
 import { sha256Hex } from '../utils/crypto.util';
 
 const KEY_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
@@ -23,7 +24,7 @@ const PENDING = '__pending__';
 
 /**
  * `Idempotency-Key` support: the first successful response is stored in Redis and
- * replayed for the same key; a concurrent duplicate gets `409 IDEMPOTENCY_IN_PROGRESS`.
+ * replayed for the same key from the same caller; a concurrent duplicate gets `409 IDEMPOTENCY_IN_PROGRESS`.
  * Errors are not stored, so a corrected retry with the same key can still succeed.
  */
 @Injectable()
@@ -45,7 +46,13 @@ export class IdempotencyInterceptor implements NestInterceptor {
         DomainError.validation('Idempotency-Key', 'Use 8–128 letters, digits, "-" or "_".'),
       );
     }
-    const key = `idem:${sha256Hex(`${req.method}:${req.route ? String((req.route as { path: string }).path) : req.path}:${header}`)}`;
+    // The caller is part of the key, so nobody is handed the answer to someone else's request.
+    // Without an account the address stands in. The path is the real one: two records on one
+    // route are two requests.
+    const user = (req as Request & { user?: AuthenticatedUser }).user;
+    const caller = user ? `user:${user.id}` : `ip:${req.ip ?? ''}`;
+    const path = req.originalUrl.split('?')[0];
+    const key = `idem:${sha256Hex(JSON.stringify([caller, req.method, path, header]))}`;
 
     return from(this.redis.set(key, PENDING, 'EX', LOCK_TTL_SECONDS, 'NX')).pipe(
       switchMap((acquired) => {

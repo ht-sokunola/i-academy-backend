@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsEnum,
   IsOptional,
@@ -117,6 +118,18 @@ export class AddTutorsDto {
   @IsArray()
   @ArrayMinSize(1, { message: 'Choose at least one tutor.' })
   @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => TrackTutorInputDto)
+  tutors!: TrackTutorInputDto[];
+}
+
+export class ReplaceTutorsDto {
+  @ApiProperty({ type: [TrackTutorInputDto], description: 'Everyone who teaches it; may be empty' })
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ArrayUnique((item: TrackTutorInputDto) => item?.tutorId, {
+    message: 'Choose each tutor only once.',
+  })
   @ValidateNested({ each: true })
   @Type(() => TrackTutorInputDto)
   tutors!: TrackTutorInputDto[];

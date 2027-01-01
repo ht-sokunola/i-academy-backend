@@ -1,11 +1,18 @@
 import request from 'supertest';
-import { ApplicationStatus, CohortStatus, Role, TrackStatus } from '../src/generated/prisma/enums';
+import {
+  ApplicationStatus,
+  CohortStatus,
+  Role,
+  StudentStatus,
+  TrackStatus,
+} from '../src/generated/prisma/enums';
 import { AssessmentGenerationService } from '../src/modules/assessments/assessment-generation.service';
 import {
   GenerationError,
   QuestionGenerator,
 } from '../src/modules/assessments/generator/question-generator';
 import { SessionsService } from '../src/modules/assessments/sessions.service';
+import { StudentAssessmentNotices } from '../src/modules/notifications/student-assessment-notices.service';
 import {
   auth,
   createTestApp,
@@ -81,6 +88,10 @@ describe('Assessments', () => {
     candidate_level: 'string',
     focus_areas: ['string'],
     variant: 'track',
+    // An entry test is for one track and sized by its two sections.
+    ...(overrides.variant === 'application'
+      ? { track_id: trackId, knowledge_questions: 2, aptitude_questions: 2 }
+      : {}),
     ...overrides,
   });
 
@@ -128,9 +139,12 @@ describe('Assessments', () => {
     return id;
   }
 
-  async function student(email?: string): Promise<TestUser> {
+  async function student(email?: string, status?: StudentStatus): Promise<TestUser> {
     const user = await createUser(ctx, Role.STUDENT, email);
-    await ctx.prisma.student.update({ where: { userId: user.id }, data: { cohortId, trackId } });
+    await ctx.prisma.student.update({
+      where: { userId: user.id },
+      data: { cohortId, trackId, ...(status ? { status } : {}) },
+    });
     return user;
   }
 
@@ -209,6 +223,108 @@ describe('Assessments', () => {
       expect(noCohort.body.field).toBe('cohort_id');
     });
 
+    it('writes an entry test in two sections of the sizes asked for', async () => {
+      const spy = jest.spyOn(ctx.app.get(QuestionGenerator), 'generate');
+      const assessmentId = await generated({
+        variant: 'application',
+        cohort_id: cohortId,
+        knowledge_questions: 3,
+        aptitude_questions: 2,
+      });
+      expect(spy.mock.calls.map(([spec]) => [spec.section, spec.numQuestions])).toEqual([
+        ['track_knowledge', 3],
+        ['aptitude', 2],
+      ]);
+      const view = await api()
+        .get(`/api/v1/assessments/${assessmentId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(view.body.data).toMatchObject({
+        num_questions: 5,
+        knowledge_questions: 3,
+        aptitude_questions: 2,
+      });
+      const written = Object.values<{ section: string }>(view.body.data.questions);
+      expect(written.map((q) => q.section)).toEqual([
+        ...Array<string>(3).fill('track_knowledge'),
+        ...Array<string>(2).fill('aptitude'),
+      ]);
+
+      // Shuffled, the sections still come one after the other, and the taker is told which is which.
+      const distributionId = await published(assessmentId, { shuffle_questions: true });
+      const applicant = await application();
+      const start = await api()
+        .post('/api/v1/assessments/sessions/start')
+        .send({
+          distribution_id: distributionId,
+          application_id: applicant.id,
+          applicant_email: 'ada@example.com',
+        })
+        .expect(200);
+      const order = start.body.data.question_order as string[];
+      expect([...order].sort()).toEqual(['q1', 'q2', 'q3', 'q4', 'q5']);
+      const taken = start.body.data.questions as Record<string, { section: string }>;
+      expect(order.map((key) => taken[key].section)).toEqual(written.map((q) => q.section));
+    });
+
+    it('refuses an entry test without a track or with an empty section', async () => {
+      for (const [overrides, field] of [
+        [{ track_id: undefined }, 'track_id'],
+        [{ knowledge_questions: 0 }, 'knowledge_questions'],
+        [{ aptitude_questions: undefined }, 'aptitude_questions'],
+        [{ aptitude_questions: 51 }, 'aptitude_questions'],
+        [{ topics: ['Networks'] }, 'topics'],
+      ] as const) {
+        const res = await api()
+          .post('/api/v1/assessments/generate')
+          .set(as(admin))
+          .send(generateBody({ variant: 'application', ...overrides }));
+        expect([res.status, res.body.field]).toEqual([400, field]);
+      }
+    });
+
+    it('draws a track test from the topics chosen, or from all of them', async () => {
+      await ctx.prisma.track.update({
+        where: { id: trackId },
+        data: {
+          syllabus: ['Networks', 'Cryptography', 'Forensics'].map((title) => ({
+            title,
+            description: 'x',
+          })),
+        },
+      });
+      const ask = { cohort_id: cohortId, track_id: trackId, focus_areas: undefined };
+      const topicsOf = async (id: string) => {
+        const res = await api().get(`/api/v1/assessments/${id}`).set(as(admin)).expect(200);
+        const questions = Object.values<{ topic: string }>(res.body.data.questions);
+        return [...new Set(questions.map((q) => q.topic))].sort();
+      };
+      const some = await generated({ ...ask, topics: ['networks', 'Forensics'] });
+      expect(await topicsOf(some)).toEqual(['Forensics', 'Networks']);
+      expect(await topicsOf(await generated(ask))).toEqual([
+        'Cryptography',
+        'Forensics',
+        'Networks',
+      ]);
+
+      const other = await ctx.prisma.track.create({
+        data: { name: 'Cloud', description: 'x', syllabus: [] },
+      });
+      for (const [overrides, field] of [
+        [{ topics: ['Cooking'] }, 'topics'],
+        [{ topics: [] }, 'topics'],
+        [{ topics: ['Networks', 'Forensics'], num_questions: 1 }, 'num_questions'],
+        // Not one of this cohort's tracks.
+        [{ track_id: other.id }, 'track_id'],
+      ] as const) {
+        const res = await api()
+          .post('/api/v1/assessments/generate')
+          .set(as(admin))
+          .send(generateBody({ ...ask, ...overrides }));
+        expect([res.status, res.body.field]).toEqual([400, field]);
+      }
+    });
+
     it('retries a passing failure and records a lasting one', async () => {
       const generator = ctx.app.get(QuestionGenerator);
       const runner = ctx.app.get(AssessmentGenerationService);
@@ -241,6 +357,19 @@ describe('Assessments', () => {
         .send(distributionBody(assessment.id));
       expect(blocked.status).toBe(422);
       expect(blocked.body.code).toBe('ASSESSMENT_NOT_READY');
+
+      // It can be tried again, by staff who can see it, once at a time.
+      const retry = (who: TestUser) =>
+        api().post(`/api/v1/assessments/${assessment.id}/retry`).set(as(who));
+      expect((await retry(await student())).status).toBe(403);
+      const again = await retry(admin).expect(202);
+      const secondTask = again.body.data.task_id as string;
+      expect(secondTask).not.toBe(taskId);
+      expect((await retry(admin)).status).toBe(409);
+      await expect(runner.run(secondTask, true)).resolves.toBe('done');
+      const ready = await ctx.prisma.assessment.findUniqueOrThrow({ where: { id: assessment.id } });
+      expect(ready).toMatchObject({ status: 'READY', failureReason: null });
+      expect((await retry(admin)).status).toBe(409);
     });
   });
 
@@ -343,6 +472,254 @@ describe('Assessments', () => {
       expect(task.body.data.result.assignments_created).toBe(0);
       const mine = await api().get('/api/v1/assessments/my-assignments').set(as(learner));
       expect(mine.body.data.assignments).toEqual([]);
+    });
+
+    it('pages every list by limit as well as page_size', async () => {
+      const assessmentId = await generated();
+      await generated();
+      await student('a@example.com');
+      await student('b@example.com');
+      await student('c@example.com');
+      const distributionId = await published(assessmentId);
+      const learner = await student('d@example.com');
+      const base = '/api/v1/assessments';
+      const lists: [string, TestUser, number][] = [
+        [base, admin, 2],
+        [`${base}/distributions`, admin, 1],
+        [`${base}/distributions/${distributionId}/assignments`, admin, 3],
+        [`${base}/scores/all`, admin, 0],
+        [`${base}/${assessmentId}/scores`, admin, 0],
+        [`${base}/my-assignments`, learner, 1],
+      ];
+      for (const [path, caller, total] of lists) {
+        const byLimit = await api().get(`${path}?limit=1`).set(as(caller)).expect(200);
+        expect({ path, ...byLimit.body.data }).toMatchObject({ path, total, page_size: 1 });
+        const bySize = await api().get(`${path}?page_size=2`).set(as(caller)).expect(200);
+        expect(bySize.body.data.page_size).toBe(2);
+        // page_size wins when both are sent; neither keeps the default; nonsense is refused.
+        const both = await api().get(`${path}?limit=1&page_size=3`).set(as(caller)).expect(200);
+        expect(both.body.data.page_size).toBe(3);
+        expect((await api().get(path).set(as(caller)).expect(200)).body.data.page_size).toBe(20);
+        await api().get(`${path}?limit=0`).set(as(caller)).expect(400);
+        await api().get(`${path}?limit=many`).set(as(caller)).expect(400);
+        await api().get(`${path}?limit=101`).set(as(caller)).expect(400);
+      }
+      const second = await api()
+        .get(`${base}/distributions/${distributionId}/assignments?limit=3&page=2`)
+        .set(as(admin))
+        .expect(200);
+      // Four by now: the late joiner was assigned when they opened their own list above.
+      expect(second.body.data).toMatchObject({ page: 2, page_size: 3, total: 4, total_pages: 2 });
+      expect(second.body.data.assignments).toHaveLength(1);
+    });
+
+    it('gives a cohort’s assessment to its enrolled students only', async () => {
+      const assessmentId = await generated();
+      const enrolled = await student('enrolled@example.com');
+      const others = {
+        withdrawn: await student('withdrawn@example.com', StudentStatus.WITHDRAWN),
+        graduated: await student('graduated@example.com', StudentStatus.GRADUATED),
+        verified: await student('verified@example.com', StudentStatus.ONBOARDING_ACCEPTED),
+        onboarding: await student('onboarding@example.com', StudentStatus.ONBOARDING_SUBMITTED),
+      };
+      const distributionId = await published(assessmentId);
+
+      // Publishing: one assignment, and the count staff see agrees.
+      const rows = await ctx.prisma.assessmentAssignment.findMany({ where: { distributionId } });
+      expect(rows.map((row) => row.email)).toEqual(['enrolled@example.com']);
+      const shown = await api()
+        .get(`/api/v1/assessments/distributions/${distributionId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(shown.body.data.total_assignments).toBe(1);
+
+      for (const [status, user] of Object.entries(others)) {
+        // Opening their page assigns nothing, and the id does not let them in either.
+        const mine = await api().get('/api/v1/assessments/my-assignments').set(as(user));
+        expect({ status, assignments: mine.body.data.assignments }).toEqual({
+          status,
+          assignments: [],
+        });
+        const start = await api()
+          .post('/api/v1/assessments/sessions/start')
+          .set(as(user))
+          .send({ distribution_id: distributionId });
+        expect({ status, code: start.status }).toEqual({ status, code: 403 });
+      }
+      expect(await ctx.prisma.assessmentAssignment.count({ where: { distributionId } })).toBe(1);
+
+      // The emails follow the assignments: only the enrolled student hears it is open.
+      await ctx.app.get(StudentAssessmentNotices).sweep();
+      const mailed = await ctx.prisma.emailOutbox.findMany({
+        where: { templateKey: { startsWith: 'student-assessment' } },
+      });
+      expect(mailed.map((row) => row.toEmail)).toEqual([enrolled.email]);
+
+      // Someone enrolled later still finds it on their page.
+      const late = await ctx.prisma.student.findUniqueOrThrow({
+        where: { userId: others.verified.id },
+      });
+      await api()
+        .patch(`/api/v1/students/${late.id}`)
+        .set(as(admin))
+        .send({ status: 'ENROLLED' })
+        .expect(200);
+      const now = await api()
+        .get('/api/v1/assessments/my-assignments')
+        .set(as(others.verified))
+        .expect(200);
+      expect(now.body.data.assignments).toHaveLength(1);
+    });
+
+    it('takes a cohort’s assessments back from a student who withdraws', async () => {
+      const assessmentId = await generated();
+      const idle = await student('idle@example.com');
+      const busy = await student('busy@example.com');
+      const stays = await student('stays@example.com');
+      const distributionId = await published(assessmentId, { max_attempts: 2 });
+      // A second one the busy student has already finished: history, and left alone.
+      const doneId = await published(await generated(), { title: 'Finished earlier' });
+      const sit = async (user: TestUser, id: string) =>
+        (
+          await api()
+            .post('/api/v1/assessments/sessions/start')
+            .set(as(user))
+            .send({ distribution_id: id })
+            .expect(200)
+        ).body.data.session_id as string;
+      await api()
+        .post(`/api/v1/assessments/sessions/${await sit(busy, doneId)}/submit`)
+        .set(as(busy))
+        .send({ answers: answers(4, 4) })
+        .expect(200);
+      const open = await sit(busy, distributionId);
+      await api()
+        .put(`/api/v1/assessments/sessions/${open}/answers`)
+        .set(as(busy))
+        .send({ answers: { q1: rightAnswer(1) } })
+        .expect(200);
+
+      const withdraw = async (user: TestUser) => {
+        const row = await ctx.prisma.student.findUniqueOrThrow({ where: { userId: user.id } });
+        await api()
+          .patch(`/api/v1/students/${row.id}`)
+          .set(as(admin))
+          .send({ status: 'WITHDRAWN' })
+          .expect(200);
+        return row.id;
+      };
+      const idleStudentId = await withdraw(idle);
+      await withdraw(busy);
+
+      const of = (user: TestUser) =>
+        ctx.prisma.assessmentAssignment.findMany({
+          where: { userId: user.id },
+          orderBy: { distributionId: 'asc' },
+          select: { distributionId: true, status: true, attemptsUsed: true },
+        });
+      // Never started: gone. Started: kept for the record and closed, the open attempt unmarked.
+      expect(await of(idle)).toEqual([]);
+      expect((await of(busy)).sort((a, b) => a.status.localeCompare(b.status))).toEqual([
+        { distributionId: doneId, status: 'COMPLETED', attemptsUsed: 1 },
+        { distributionId, status: 'EXPIRED', attemptsUsed: 1 },
+      ]);
+      expect(await of(stays)).toHaveLength(2);
+      const attempt = await ctx.prisma.assessmentSession.findUniqueOrThrow({ where: { id: open } });
+      expect(attempt.status).toBe('EXPIRED');
+      expect(await ctx.prisma.assessmentScore.count({ where: { sessionId: open } })).toBe(0);
+      const shown = await api()
+        .get(`/api/v1/assessments/distributions/${distributionId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(shown.body.data.total_assignments).toBe(2);
+
+      // They cannot carry on, although an attempt was left.
+      const again = await api()
+        .post('/api/v1/assessments/sessions/start')
+        .set(as(busy))
+        .send({ distribution_id: distributionId });
+      expect(again.status).toBe(403);
+      expect(again.body.message).toBe('This assessment is for students enrolled in its cohort.');
+      // Their page still shows what they did.
+      const history = await api()
+        .get('/api/v1/assessments/my-assignments')
+        .set(as(busy))
+        .expect(200);
+      expect(history.body.data.total).toBe(2);
+
+      // Nothing reminds them, tells them it closed, or marks what they left: now or later.
+      await ctx.prisma.emailOutbox.deleteMany({});
+      ctx.clock.set('2027-01-26T09:00:00.000Z');
+      await ctx.app.get(SessionsService).sweep();
+      await ctx.app.get(StudentAssessmentNotices).sweep();
+      ctx.clock.set('2027-01-27T09:00:00.000Z');
+      await ctx.app.get(SessionsService).sweep();
+      await ctx.app.get(StudentAssessmentNotices).sweep();
+      const mailed = await ctx.prisma.emailOutbox.findMany({ select: { toEmail: true } });
+      expect(mailed.length).toBeGreaterThan(0);
+      expect([...new Set(mailed.map((row) => row.toEmail))]).toEqual([stays.email]);
+      expect(await ctx.prisma.assessmentScore.count({ where: { sessionId: open } })).toBe(0);
+
+      // Enrolled again while one is open: it is theirs again when they look.
+      ctx.clock.set(NOW);
+      await api()
+        .patch(`/api/v1/students/${idleStudentId}`)
+        .set(as(admin))
+        .send({ status: 'ENROLLED' })
+        .expect(200);
+      const back = await api().get('/api/v1/assessments/my-assignments').set(as(idle)).expect(200);
+      expect(back.body.data.assignments).toHaveLength(2);
+    });
+
+    it('repairs, in the worker, assignments held by people who are not enrolled', async () => {
+      const assessmentId = await generated();
+      const distributionId = await published(assessmentId);
+      const entryTestId = await published(await generated({ variant: 'application' }));
+      // As the old rule left them: assigned at publication whatever their status.
+      const left = await student('left@example.com', StudentStatus.WITHDRAWN);
+      const named = await student('named@example.com', StudentStatus.WITHDRAWN);
+      const assign = (id: string, user: TestUser, n: number) =>
+        ctx.prisma.assessmentAssignment.create({
+          data: {
+            id: `0190d000-0000-7000-8000-00000000000${n}`,
+            distributionId: id,
+            assessmentId,
+            userId: user.id,
+            email: user.email,
+            name: 'x',
+          },
+        });
+      await assign(distributionId, left, 1);
+      await assign(entryTestId, left, 2);
+      // Sent to one person by name: staff chose them, so the cohort rule does not apply.
+      const individual = await api()
+        .post('/api/v1/assessments/distributions')
+        .set(as(admin))
+        .send(
+          distributionBody(assessmentId, {
+            target_type: 'INDIVIDUAL',
+            recipients: [{ email: named.email, name: 'Named' }],
+          }),
+        )
+        .expect(201);
+      await api()
+        .post(`/api/v1/assessments/distributions/${individual.body.data.distribution_id}/publish`)
+        .set(as(admin))
+        .expect(200);
+
+      expect(await ctx.app.get(SessionsService).sweep()).toBe(1);
+      const kept = await ctx.prisma.assessmentAssignment.findMany({
+        select: { distributionId: true },
+      });
+      expect(kept.map((row) => row.distributionId).sort()).toEqual(
+        [entryTestId, individual.body.data.distribution_id as string].sort(),
+      );
+      expect(await ctx.app.get(SessionsService).sweep()).toBe(0);
+      await api()
+        .post('/api/v1/assessments/sessions/start')
+        .set(as(named))
+        .send({ distribution_id: individual.body.data.distribution_id })
+        .expect(200);
     });
 
     it('rejects a window that ends before it starts and a track outside the cohort', async () => {
@@ -716,6 +1093,151 @@ describe('Assessments', () => {
       expect(row).toMatchObject({ attemptsUsed: 3, bestScore: 100, status: 'STARTED' });
     });
 
+    it('marks the answers saved in time when an attempt runs out unsubmitted', async () => {
+      const assessmentId = await generated();
+      const closed = await student('closed@example.com');
+      const late = await student('late@example.com');
+      const distributionId = await published(assessmentId, { max_attempts: 2 });
+      const begin = async (user: TestUser) =>
+        (
+          await api()
+            .post('/api/v1/assessments/sessions/start')
+            .set(as(user))
+            .send({ distribution_id: distributionId })
+            .expect(200)
+        ).body.data as { session_id: string; expires_at: string };
+      const save = (user: TestUser, id: string, saved: Record<string, string>) =>
+        api()
+          .put(`/api/v1/assessments/sessions/${id}/answers`)
+          .set(as(user))
+          .send({ answers: saved })
+          .expect(200);
+
+      // Two right answers and one wrong saved, then the page is closed.
+      const first = await begin(closed);
+      await save(closed, first.session_id, { q1: rightAnswer(1), q2: rightAnswer(2) });
+      await save(closed, first.session_id, { q3: wrongAnswer(3) });
+      const other = await begin(late);
+      await save(late, other.session_id, { q1: rightAnswer(1) });
+
+      ctx.clock.advance(30 * MINUTE + 30_000);
+      // Inside the minute of grace nothing is swept.
+      expect(await ctx.app.get(SessionsService).sweep()).toBe(0);
+      ctx.clock.advance(MINUTE);
+
+      // A submission arriving now is too late to add answers: what was saved in time is marked.
+      const tardy = await api()
+        .post(`/api/v1/assessments/sessions/${other.session_id}/submit`)
+        .set(as(late))
+        .send({ answers: answers(4, 4) })
+        .expect(200);
+      expect(tardy.body.data).toMatchObject({
+        status: 'COMPLETED',
+        auto_submitted: true,
+        message: 'Your time ran out. The answers you had saved were submitted and marked.',
+      });
+      const tardyScore = await ctx.prisma.assessmentScore.findUniqueOrThrow({
+        where: { sessionId: other.session_id },
+      });
+      expect(tardyScore).toMatchObject({ correctAnswers: 1, scorePercentage: 25 });
+
+      // The worker finds the closed page's attempt and marks it the same way, once.
+      expect(await ctx.app.get(SessionsService).sweep()).toBe(1);
+      expect(await ctx.app.get(SessionsService).sweep()).toBe(0);
+      const status = await api()
+        .get(`/api/v1/assessments/sessions/${first.session_id}`)
+        .set(as(closed))
+        .expect(200);
+      expect(status.body.data).toMatchObject({
+        status: 'COMPLETED',
+        auto_submitted: true,
+        score_percentage: 50,
+        passed: true,
+        // Dated at the deadline, not at the moment the worker noticed.
+        completed_at: first.expires_at,
+      });
+      const assignment = await ctx.prisma.assessmentAssignment.findFirstOrThrow({
+        where: { userId: closed.id },
+      });
+      expect(assignment).toMatchObject({
+        status: 'COMPLETED',
+        attemptsUsed: 1,
+        bestScore: 50,
+        latestScore: 50,
+        passed: true,
+      });
+      const task = await ctx.prisma.assessmentTask.findFirstOrThrow({
+        where: { sessionId: first.session_id, kind: 'SCORE' },
+      });
+      expect(task.result).toMatchObject({ auto_submitted: true, score_percentage: 50 });
+
+      // Staff can tell these from attempts that were handed in.
+      const handedIn = await begin(closed);
+      ctx.clock.advance(MINUTE);
+      const done = await api()
+        .post(`/api/v1/assessments/sessions/${handedIn.session_id}/submit`)
+        .set(as(closed))
+        .send({ answers: answers(4, 4) })
+        .expect(200);
+      expect(done.body.data.auto_submitted).toBe(false);
+      const scores = await api()
+        .get(`/api/v1/assessments/${assessmentId}/scores?sort_order=asc`)
+        .set(as(admin))
+        .expect(200);
+      expect(
+        (scores.body.data.scores as { auto_submitted: boolean; score_percentage: number }[]).map(
+          (score) => [score.score_percentage, score.auto_submitted],
+        ),
+      ).toEqual([
+        [25, true],
+        [50, true],
+        [100, false],
+      ]);
+      const mine = await api()
+        .get(`/api/v1/assessments/sessions/${handedIn.session_id}`)
+        .set(as(closed))
+        .expect(200);
+      expect(mine.body.data.auto_submitted).toBe(false);
+    });
+
+    it('moves an applicant on when their entry test runs out with answers saved', async () => {
+      const assessmentId = await generated({ variant: 'application' });
+      const distributionId = await published(assessmentId);
+      const applicant = await application();
+      const start = await api()
+        .post('/api/v1/assessments/sessions/start')
+        .send({
+          distribution_id: distributionId,
+          application_id: applicant.id,
+          applicant_email: 'ada@example.com',
+        })
+        .expect(200);
+      const sessionId = start.body.data.session_id as string;
+      await api()
+        .put(`/api/v1/assessments/sessions/${sessionId}/answers`)
+        .send({ answers: answers(4, 3) })
+        .expect(200);
+      ctx.clock.advance(40 * MINUTE);
+
+      // Saving after the deadline is refused, and says what became of the attempt.
+      const tooLate = await api()
+        .put(`/api/v1/assessments/sessions/${sessionId}/answers`)
+        .send({ answers: { q4: rightAnswer(4) } });
+      expect(tooLate.status).toBe(410);
+      expect(tooLate.body.message).toBe(
+        'Your time for this attempt has run out. The answers you had saved were submitted.',
+      );
+      const score = await ctx.prisma.assessmentScore.findUniqueOrThrow({ where: { sessionId } });
+      expect(score).toMatchObject({ correctAnswers: 3, scorePercentage: 75, passed: true });
+      const moved = await ctx.prisma.application.findUniqueOrThrow({ where: { id: applicant.id } });
+      expect(moved.status).toBe(ApplicationStatus.ASSESSMENT_SUBMITTED);
+      const read = await api()
+        .get(`/api/v1/applications/${applicant.id}`)
+        .set({ 'X-Applicant-Email': 'ada@example.com' })
+        .expect(200);
+      expect(read.body.data.entryTest).toMatchObject({ state: 'submitted' });
+    });
+
     it('cuts an attempt short at the end of the window, and the sweep tidies up', async () => {
       const assessmentId = await generated();
       const learner = await student();
@@ -738,6 +1260,212 @@ describe('Assessments', () => {
       expect(rows.map((row) => row.status)).toEqual(['EXPIRED', 'EXPIRED']);
       const session = await ctx.prisma.assessmentSession.findFirstOrThrow();
       expect(session.status).toBe('EXPIRED');
+    });
+  });
+
+  describe('what a trainer or tutor may reach', () => {
+    const base = '/api/v1/assessments';
+    let tutor: TestUser;
+    let otherTrackId: string;
+
+    beforeEach(async () => {
+      otherTrackId = (
+        await ctx.prisma.track.create({
+          data: {
+            name: 'Cloud',
+            description: 'x',
+            status: TrackStatus.ACTIVE,
+            syllabus: [{ title: 'Compute', description: 'x' }],
+          },
+        })
+      ).id;
+      await ctx.prisma.cohortTrack.create({ data: { cohortId, trackId: otherTrackId } });
+      // The tutor teaches Cybersecurity only.
+      tutor = await createUser(ctx, Role.TUTOR);
+      await ctx.prisma.tutor.create({
+        data: { userId: tutor.id, tracks: { create: { trackId, role: 'Lead' } } },
+      });
+    });
+
+    /** An assessment for a track, given to that track, with one student's marked attempt. */
+    async function taken(track: string, email: string) {
+      const assessmentId = await generated({ track_id: track });
+      const distributionId = await published(assessmentId, { track_id: track, title: email });
+      const learner = await createUser(ctx, Role.STUDENT, email);
+      await ctx.prisma.student.update({
+        where: { userId: learner.id },
+        data: { cohortId, trackId: track },
+      });
+      const start = await api()
+        .post(`${base}/sessions/start`)
+        .set(as(learner))
+        .send({ distribution_id: distributionId })
+        .expect(200);
+      const sessionId = start.body.data.session_id as string;
+      await api()
+        .post(`${base}/sessions/${sessionId}/submit`)
+        .set(as(learner))
+        .send({ answers: answers(4, 3) })
+        .expect(200);
+      return { assessmentId, distributionId, sessionId };
+    }
+
+    it('reads and changes only what is for a track they teach', async () => {
+      const theirs = await taken(trackId, 'cyber@example.com');
+      const other = await taken(otherTrackId, 'cloud@example.com');
+      const otherDraft = (
+        await api()
+          .post(`${base}/distributions`)
+          .set(as(admin))
+          .send(distributionBody(other.assessmentId, { track_id: otherTrackId, title: 'Draft' }))
+          .expect(201)
+      ).body.data.distribution_id as string;
+      // An entry test for the whole cohort, on no track: admins only.
+      const entryAssessment = await generated({
+        variant: 'application',
+        track_id: otherTrackId,
+      });
+      const entryTest = await published(entryAssessment, { track_id: undefined });
+
+      const reads = (of: typeof theirs) => [
+        `${base}/${of.assessmentId}`,
+        `${base}/${of.assessmentId}/scores`,
+        `${base}/score/${of.assessmentId}`,
+        `${base}/distributions/${of.distributionId}`,
+        `${base}/distributions/${of.distributionId}/assignments`,
+        `${base}/sessions/${of.sessionId}`,
+        `${base}/sessions/${of.sessionId}/events`,
+        `${base}/sessions/${of.sessionId}/summary`,
+      ];
+      for (const path of reads(theirs)) {
+        const res = await api().get(path).set(as(tutor));
+        expect({ path, status: res.status }).toEqual({ path, status: 200 });
+      }
+      for (const path of [
+        ...reads(other),
+        `${base}/${entryAssessment}`,
+        `${base}/distributions/${entryTest}`,
+        `${base}/distributions/${entryTest}/assignments`,
+      ]) {
+        const res = await api().get(path).set(as(tutor));
+        expect({ path, status: res.status }).toEqual({ path, status: 404 });
+        // Nothing of the answer key or the takers comes back with the refusal.
+        expect(JSON.stringify(res.body)).not.toMatch(/correct_answer|cloud@example\.com/);
+        expect((await api().get(path).set(as(admin))).status).toBe(200);
+      }
+
+      // The lists hold the same line, and their figures count only what is shown.
+      const list = async (path: string, key: string, caller: TestUser) => {
+        const res = await api().get(`${base}${path}`).set(as(caller)).expect(200);
+        return res.body.data as Record<string, unknown> & { total: number };
+      };
+      const assessments = await list('', 'assessments', tutor);
+      expect(assessments.total).toBe(1);
+      expect(assessments.assessments).toMatchObject([
+        { assessment_id: theirs.assessmentId, attempt_count: 1 },
+      ]);
+      expect((await list('', 'assessments', admin)).total).toBe(3);
+      const distributions = await list('/distributions', 'distributions', tutor);
+      expect(distributions.total).toBe(1);
+      expect(distributions.distributions).toMatchObject([
+        { distribution_id: theirs.distributionId },
+      ]);
+      expect((await list('/distributions', 'distributions', admin)).total).toBe(4);
+      expect(
+        (await list(`/distributions?cohortId=${cohortId}`, 'distributions', tutor)).total,
+      ).toBe(1);
+      const scores = await list('/scores/all', 'scores', tutor);
+      expect(scores).toMatchObject({ total: 1, average_score: 75 });
+      expect(scores.scores).toMatchObject([{ user_email: 'cyber@example.com' }]);
+      expect((await list('/scores/all', 'scores', admin)).total).toBe(2);
+
+      // They cannot change, open or close what is not theirs: as if it were not there.
+      for (const [method, path, body] of [
+        ['put', `${base}/distributions/${other.distributionId}`, { title: 'Mine now' }],
+        ['put', `${base}/distributions/${otherDraft}`, { title: 'Mine now' }],
+        ['post', `${base}/distributions/${otherDraft}/publish`, undefined],
+        ['post', `${base}/distributions/${other.distributionId}/close`, undefined],
+        ['post', `${base}/distributions/${entryTest}/close`, undefined],
+      ] as const) {
+        const res = await api()[method](path).set(as(tutor)).send(body);
+        expect({ path, status: res.status }).toEqual({ path, status: 404 });
+      }
+      const untouched = await ctx.prisma.assessmentDistribution.findMany({
+        where: { id: { in: [other.distributionId, otherDraft, entryTest] } },
+        orderBy: { title: 'asc' },
+        select: { title: true, status: true },
+      });
+      expect(untouched).toEqual([
+        { title: 'Cybersecurity Application Assessment - Cohort 7', status: 'ACTIVE' },
+        { title: 'Draft', status: 'DRAFT' },
+        { title: 'cloud@example.com', status: 'ACTIVE' },
+      ]);
+
+      // Their own track's they can.
+      await api()
+        .put(`${base}/distributions/${theirs.distributionId}`)
+        .set(as(tutor))
+        .send({ title: 'Renamed' })
+        .expect(200);
+      const closed = await api()
+        .post(`${base}/distributions/${theirs.distributionId}/close`)
+        .set(as(tutor))
+        .expect(200);
+      expect(closed.body.data).toMatchObject({ title: 'Renamed', status: 'CLOSED' });
+      // And an admin still can, anywhere.
+      await api().post(`${base}/distributions/${otherDraft}/publish`).set(as(admin)).expect(200);
+      await api().post(`${base}/distributions/${otherDraft}/close`).set(as(admin)).expect(200);
+    });
+
+    it('writes and gives out assessments for their own tracks only', async () => {
+      const other = await generated({ track_id: otherTrackId });
+      const make = (body: Record<string, unknown>) =>
+        api().post(`${base}/generate`).set(as(tutor)).send(generateBody(body));
+      const refused = await make({ track_id: otherTrackId });
+      expect(refused.status).toBe(400);
+      expect(refused.body.field).toBe('track_id');
+
+      // One with no track is theirs alone: they see it, another tutor does not.
+      const own = await make({}).expect(202);
+      await ctx.app.get(AssessmentGenerationService).run(own.body.data.task_id as string, true);
+      const ownId = (await api().get(`${base}/task/${own.body.data.task_id}`)).body.data.result
+        .assessment_id as string;
+      const read = await api().get(`${base}/${ownId}`).set(as(tutor)).expect(200);
+      expect(read.body.data.questions.q1.correct_answer).toBe(rightAnswer(1));
+      const colleague = await createUser(ctx, Role.TRAINER);
+      await api().get(`${base}/${ownId}`).set(as(colleague)).expect(404);
+      const none = await api().get(base).set(as(colleague)).expect(200);
+      expect(none.body.data.total).toBe(0);
+
+      const give = (assessmentId: string, overrides: Record<string, unknown> = {}) =>
+        api()
+          .post(`${base}/distributions`)
+          .set(as(tutor))
+          .send(distributionBody(assessmentId, overrides));
+      // Not another track's assessment, not to another track, not to the whole cohort.
+      const foreign = await give(other);
+      expect([foreign.status, foreign.body.field]).toEqual([400, 'assessment_id']);
+      const elsewhere = await give(ownId, { track_id: otherTrackId });
+      expect([elsewhere.status, elsewhere.body.field]).toEqual([400, 'track_id']);
+      const everyone = await give(ownId, { track_id: undefined });
+      expect([everyone.status, everyone.body.field]).toEqual([400, 'track_id']);
+
+      const mine = await give(ownId).expect(201);
+      const id = mine.body.data.distribution_id as string;
+      await api().post(`${base}/distributions/${id}/publish`).set(as(tutor)).expect(200);
+      await api().get(`${base}/distributions/${id}/assignments`).set(as(tutor)).expect(200);
+      await api().get(`${base}/distributions/${id}`).set(as(colleague)).expect(404);
+    });
+
+    it('limits how fast one person can ask for assessments to be written', async () => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 11; i += 1) {
+        const res = await api().post(`${base}/generate`).set(as(tutor)).send(generateBody());
+        statuses.push(res.status);
+      }
+      expect(statuses).toEqual([...Array<number>(10).fill(202), 429]);
+      // The allowance is each person's own.
+      await api().post(`${base}/generate`).set(as(admin)).send(generateBody()).expect(202);
     });
   });
 

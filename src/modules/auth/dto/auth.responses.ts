@@ -48,3 +48,9 @@ export class VerifyNonceResponseDto {
   @ApiProperty({ format: 'uuid' }) cohortId!: string;
   @ApiProperty({ format: 'uuid' }) formId!: string;
 }
+
+export class ApplicantAccessDto {
+  @ApiProperty({ format: 'uuid' }) applicationId!: string;
+  @ApiProperty({ description: 'To send as `X-Applicant-Email` with requests about it' })
+  applicantEmail!: string;
+}

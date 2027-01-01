@@ -11,14 +11,12 @@ import {
   AssessmentDistributionStatus,
   StudentStatus,
 } from '../../generated/prisma/enums';
-import { attendanceRate, MeetingAttendance } from '../meetings/meeting-attendance.service';
+import {
+  attendanceRate,
+  belowCourseMinimum,
+  MeetingAttendance,
+} from '../meetings/meeting-attendance.service';
 import { StudentSummaryService } from './student-summary.service';
-
-/**
- * A student must have passed at least this share of the assessments that are over for them
- * (passed, failed or missed). Below it they are at risk.
- */
-export const AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE = 50;
 
 /** Only assessments set for enrolled students count; an applicant's entry test never does. */
 const STUDENT_ASSESSMENT = 'track';
@@ -32,6 +30,8 @@ export type AtRiskReason =
       rate: number;
       /** The course minimum in force (the academy's attendance setting). */
       minimum: number;
+      /** How many marked sessions attendance needs before it can flag anyone. */
+      minimumMarked: number;
     }
   | {
       code: 'assessments_failed' | 'assessments_missed';
@@ -63,15 +63,21 @@ interface Measured {
  * from what the meetings and the assessments recorded.
  *
  * An enrolled student is at risk when either is true:
- *  - attendance: they attended a smaller share of their marked sessions than the course minimum
- *    (`course_min_attendance_percentage`). Exactly the minimum is not below it. Sessions that
- *    were cancelled, have not ended or are not marked yet count neither way.
+ *  - attendance: they have at least `at_risk_min_marked_sessions` marked sessions and attended
+ *    a smaller share of them than the course minimum (`course_min_attendance_percentage`).
+ *    Exactly the minimum is not below it. Sessions that were cancelled, have not ended or are
+ *    not marked yet count neither way. The check is `belowCourseMinimum`, which the attendance
+ *    overview's "below the minimum" list asks too.
  *  - assessments: of the assessments that are over for them, they passed fewer than
- *    `AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE` percent. "Failed" is scored and never passed;
+ *    `at_risk_min_assessment_pass_percentage` percent. "Failed" is scored and never passed;
  *    "missed" is never scored and no longer open (closed, or its window has passed).
  *
+ * All three figures are the academy's attendance settings (super admin only), read on each
+ * request.
+ *
  * A student with no marked session and no concluded assessment is not measured and is never
- * listed: nothing recorded is not a warning sign. Students who are not enrolled (onboarding,
+ * listed: nothing recorded is not a warning sign. One with fewer marked sessions than the
+ * minimum is measured (the figures are shown) but attendance cannot flag them yet. Students who are not enrolled (onboarding,
  * graduated, withdrawn) are left out.
  */
 @Injectable()
@@ -145,12 +151,12 @@ export class AtRiskService extends PrismaRepository {
 
   /** Every enrolled student matching `where`, measured; `flagged` is sorted for the list. */
   private async measure(where: Prisma.StudentWhereInput) {
-    const [students, minimumAttendance] = await Promise.all([
+    const [students, rules] = await Promise.all([
       this.db.student.findMany({
         where: { AND: [where, { status: StudentStatus.ENROLLED }] },
         select: { id: true, userId: true, studentNumber: true },
       }),
-      this.attendance.courseMinimum(),
+      this.attendance.atRiskRules(),
     ]);
     const userIds = students.map((student) => student.userId);
     const [places, assessments] = await Promise.all([
@@ -167,18 +173,19 @@ export class AtRiskService extends PrismaRepository {
       if (rate === null && !concluded) continue;
 
       const reasons: AtRiskReason[] = [];
-      if (place && rate !== null && rate < minimumAttendance) {
+      if (place && rate !== null && belowCourseMinimum(place, rules)) {
         reasons.push({
           code: 'attendance_below_minimum',
           attended: place.attended,
           marked: place.marked,
           rate,
-          minimum: minimumAttendance,
+          minimum: rules.courseMinimum,
+          minimumMarked: rules.minMarkedSessions,
         });
       }
       const passRate = tally && concluded ? Math.round((tally.passed / concluded) * 100) : null;
-      if (tally && passRate !== null && passRate < AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE) {
-        const shortfall = { concluded, passRate, minimum: AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE };
+      if (tally && passRate !== null && passRate < rules.assessmentPassPercentage) {
+        const shortfall = { concluded, passRate, minimum: rules.assessmentPassPercentage };
         if (tally.failed) {
           reasons.push({ code: 'assessments_failed', count: tally.failed, ...shortfall });
         }
@@ -216,8 +223,10 @@ export class AtRiskService extends PrismaRepository {
         notMeasured: students.length - measured.length,
       },
       thresholds: {
-        attendancePercentage: minimumAttendance,
-        assessmentPassPercentage: AT_RISK_MIN_ASSESSMENT_PASS_PERCENTAGE,
+        attendancePercentage: rules.courseMinimum,
+        /** Attendance flags nobody with fewer marked sessions than this. */
+        minMarkedSessions: rules.minMarkedSessions,
+        assessmentPassPercentage: rules.assessmentPassPercentage,
       },
     };
   }

@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import {
@@ -25,6 +26,7 @@ import { ParseId } from '../../common/pipes/parse-id.pipe';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   AddTutorsDto,
+  ReplaceTutorsDto,
   CreateTrackDto,
   ListTracksQueryDto,
   TrackDto,
@@ -81,6 +83,16 @@ export class TracksController {
   @ApiOkResponse({ type: TrackDto })
   addTutors(@Param('id', ParseId) id: string, @Body() dto: AddTutorsDto): Promise<TrackDto> {
     return this.tracks.addTutors(id, dto);
+  }
+
+  @Put(':id/tutors')
+  @ApiOperation({ summary: 'Set who teaches a track: anyone left out is taken off it' })
+  @ApiOkResponse({ type: TrackDto })
+  replaceTutors(
+    @Param('id', ParseId) id: string,
+    @Body() dto: ReplaceTutorsDto,
+  ): Promise<TrackDto> {
+    return this.tracks.replaceTutors(id, dto);
   }
 
   @Delete(':id')

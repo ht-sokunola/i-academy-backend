@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+import type { AiSettings } from '../../ai-provider/ai-provider.types';
 import { GoogleQuestionGenerator } from './google-question-generator';
 import { OpenAiQuestionGenerator } from './openai-question-generator';
 import { readQuestions } from './prompt';
@@ -14,6 +14,9 @@ const spec: GenerationSpec = {
   variant: 'application',
   trackName: null,
   syllabusTitles: [],
+  section: null,
+  topics: [],
+  offset: 0,
 };
 
 const questions = {
@@ -28,11 +31,16 @@ const questions = {
   })),
 };
 
-const configFor = (ai: Record<string, unknown>) =>
-  ({ getOrThrow: () => ({ ai }) }) as unknown as ConfigService;
+const configFor = (ai: Record<string, unknown>) => ai as unknown as AiSettings;
+const TIMEOUT_MS = 1_000;
 
 const reply = (status: number, body: unknown) =>
-  ({ ok: status < 400, status, json: () => Promise.resolve(body) }) as Response;
+  ({
+    ok: status < 400,
+    status,
+    headers: new Headers(),
+    json: () => Promise.resolve(body),
+  }) as Response;
 
 describe('question providers', () => {
   const fetchMock = jest.fn<Promise<Response>, [string, RequestInit]>();
@@ -57,6 +65,7 @@ describe('question providers', () => {
     );
     const generator = new GoogleQuestionGenerator(
       configFor({ provider: 'google', apiKey: 'test-key', model: 'gemini-test' }),
+      TIMEOUT_MS,
     );
 
     const result = await generator.generate(spec);
@@ -77,6 +86,7 @@ describe('question providers', () => {
     );
     const generator = new OpenAiQuestionGenerator(
       configFor({ provider: 'openai', apiKey: 'test-key', model: 'gpt-test', azure: {} }),
+      TIMEOUT_MS,
     );
 
     expect(await generator.generate(spec)).toHaveLength(2);
@@ -108,6 +118,7 @@ describe('question providers', () => {
           apiVersion: '2024-10-21',
         },
       }),
+      TIMEOUT_MS,
     );
 
     await generator.generate(spec);
@@ -128,6 +139,7 @@ describe('question providers', () => {
     fetchMock.mockResolvedValue(reply(status, {}));
     const generator = new GoogleQuestionGenerator(
       configFor({ provider: 'google', apiKey: 'k', model: 'm' }),
+      TIMEOUT_MS,
     );
     await expect(generator.generate(spec)).rejects.toMatchObject({ retryable });
   });
@@ -136,6 +148,7 @@ describe('question providers', () => {
     fetchMock.mockRejectedValue(new Error('network down'));
     const generator = new GoogleQuestionGenerator(
       configFor({ provider: 'google', apiKey: 'k', model: 'm' }),
+      TIMEOUT_MS,
     );
     await expect(generator.generate(spec)).rejects.toMatchObject({ retryable: true });
   });

@@ -110,6 +110,31 @@ export class CreateCohortDto {
   @Max(100_000)
   maxStudents!: number;
 
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    default: 10,
+    description:
+      'Track knowledge questions in the entry tests written when it becomes active or opens for applications',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one track knowledge question.' })
+  @Max(50, { message: 'Ask for 50 track knowledge questions or fewer.' })
+  entryKnowledgeQuestions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    default: 10,
+    description: 'Aptitude and logic questions in those entry tests',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one aptitude question.' })
+  @Max(50, { message: 'Ask for 50 aptitude questions or fewer.' })
+  entryAptitudeQuestions?: number;
+
   @ApiPropertyOptional({ enum: CohortStatus, enumName: 'CohortStatus', default: 'DRAFT' })
   @IsOptional()
   @IsEnum(CohortStatus)
@@ -136,6 +161,15 @@ export class CreateCohortDto {
   @IsOptional()
   @IsBoolean()
   acceptingApplications?: boolean;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Only read when this request makes the cohort active while another one is. true completes that cohort and stops its applications; without it the request is refused with ACTIVE_COHORT_EXISTS. Before the end date of that cohort only a super admin may send true.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  completeActiveCohort?: boolean;
 }
 
 export class UpdateCohortDto {
@@ -185,6 +219,29 @@ export class UpdateCohortDto {
   @Max(100_000)
   maxStudents?: number;
 
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    description:
+      'Track knowledge questions in the entry tests written when it becomes active or opens for applications',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one track knowledge question.' })
+  @Max(50, { message: 'Ask for 50 track knowledge questions or fewer.' })
+  entryKnowledgeQuestions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    description: 'Aptitude and logic questions in those entry tests',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1, { message: 'Ask for at least one aptitude question.' })
+  @Max(50, { message: 'Ask for 50 aptitude questions or fewer.' })
+  entryAptitudeQuestions?: number;
+
   @ApiPropertyOptional({ enum: CohortStatus, enumName: 'CohortStatus' })
   @IsOptional()
   @IsEnum(CohortStatus)
@@ -211,6 +268,15 @@ export class UpdateCohortDto {
   @IsOptional()
   @IsBoolean()
   acceptingApplications?: boolean;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Only read when this request makes the cohort active while another one is. true completes that cohort and stops its applications; without it the request is refused with ACTIVE_COHORT_EXISTS. Before the end date of that cohort only a super admin may send true.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  completeActiveCohort?: boolean;
 }
 
 class TutorUserDto {
@@ -263,6 +329,9 @@ export class CohortDto {
   @ApiProperty({ format: 'date-time' }) startDate!: string;
   @ApiProperty({ format: 'date-time' }) endDate!: string;
   @ApiPropertyOptional({ description: 'Staff of the cohort only' }) maxStudents?: number;
+  @ApiPropertyOptional({ description: 'Staff of the cohort only' })
+  entryKnowledgeQuestions?: number;
+  @ApiPropertyOptional({ description: 'Staff of the cohort only' }) entryAptitudeQuestions?: number;
   @ApiProperty({ enum: CohortStatus, enumName: 'CohortStatus' }) status!: CohortStatus;
   @ApiProperty() acceptingApplications!: boolean;
   @ApiProperty({ type: String, format: 'date-time', nullable: true })

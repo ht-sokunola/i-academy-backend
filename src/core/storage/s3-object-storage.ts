@@ -9,15 +9,22 @@ import { Logger } from '@nestjs/common';
 import type { StorageConfig } from '../../config';
 import { ObjectStorage } from './object-storage';
 
+/** Types a browser shows safely by itself; the portal previews them. Anything else downloads. */
+const SHOWN_INLINE = /^(application\/pdf|image\/(png|jpeg|gif|webp)|audio\/(mpeg|wav|ogg))$/;
+
 /** S3, with credentials from the standard AWS chain (task role in production). */
 export class S3ObjectStorage extends ObjectStorage {
   private readonly logger = new Logger(S3ObjectStorage.name);
   private readonly client: S3Client;
   private readonly bucket: string;
+  private readonly encryption: { ServerSideEncryption?: 'AES256' };
 
   constructor(config: StorageConfig) {
     super();
     this.bucket = config.bucket;
+    // Asked for on every file, not left to the bucket's setting. Other S3-compatible stores
+    // (MinIO without a key service) refuse the header, so it is sent to AWS only.
+    this.encryption = config.endpoint ? {} : { ServerSideEncryption: 'AES256' };
     this.client = new S3Client({
       region: config.region,
       maxAttempts: 3,
@@ -27,7 +34,14 @@ export class S3ObjectStorage extends ObjectStorage {
 
   async put(key: string, body: Buffer, contentType: string): Promise<void> {
     await this.client.send(
-      new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body, ContentType: contentType }),
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+        ContentDisposition: SHOWN_INLINE.test(contentType) ? 'inline' : 'attachment',
+        ...this.encryption,
+      }),
     );
   }
 

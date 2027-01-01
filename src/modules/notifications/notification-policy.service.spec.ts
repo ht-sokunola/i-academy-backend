@@ -1,6 +1,8 @@
 import {
   allows,
+  CategoryKey,
   DEFAULT_PREFERENCES,
+  DEPRECATED_PREFERENCE_NAMES,
   isTransactional,
   NOTICE_RULES,
   NoticeKind,
@@ -8,19 +10,30 @@ import {
 
 const kinds = Object.keys(NOTICE_RULES) as NoticeKind[];
 const OFF = {
-  email_notifications: false,
-  sms_notifications: false,
-  push_notifications: false,
-  weekly_reports: false,
+  email_enabled: false,
+  update_emails: false,
+  reminder_emails: false,
+  result_emails: false,
+  inbox_copy_emails: false,
 };
 
 describe('notification policy', () => {
-  it('keeps the defaults the portal has always shown', () => {
+  it('keeps the defaults: everything but the inbox copies', () => {
     expect(DEFAULT_PREFERENCES).toEqual({
-      email_notifications: true,
-      sms_notifications: false,
-      push_notifications: true,
-      weekly_reports: true,
+      email_enabled: true,
+      update_emails: true,
+      reminder_emails: true,
+      result_emails: true,
+      inbox_copy_emails: false,
+    });
+  });
+
+  it('maps each former name to the switch it became', () => {
+    expect(DEPRECATED_PREFERENCE_NAMES).toEqual({
+      email_notifications: 'email_enabled',
+      push_notifications: 'reminder_emails',
+      weekly_reports: 'result_emails',
+      sms_notifications: 'inbox_copy_emails',
     });
   });
 
@@ -41,36 +54,41 @@ describe('notification policy', () => {
     for (const kind of transactional) expect(allows(kind, 'email', OFF)).toBe(true);
   });
 
-  it('maps each optional kind to one stored switch', () => {
-    const governedBy = (key: keyof typeof OFF) =>
+  it('maps each optional kind to one switch', () => {
+    const governedBy = (key: CategoryKey) =>
       kinds.filter(
         (kind) =>
           !isTransactional(kind) &&
-          allows(kind, 'email', { ...OFF, email_notifications: true, [key]: true }),
+          allows(kind, 'email', { ...OFF, email_enabled: true, [key]: true }),
       );
-    expect(governedBy('email_notifications')).toEqual([
+    expect(governedBy('update_emails')).toEqual([
       'session.scheduled',
       'session.rescheduled',
       'session.cancelled',
       'assessment.assigned',
       'assessment.expired',
     ]);
-    const own = (key: keyof typeof OFF) =>
-      governedBy(key).filter((kind) => !governedBy('email_notifications').includes(kind));
-    expect(own('push_notifications')).toEqual(['session.reminder', 'assessment.reminder']);
-    expect(own('weekly_reports')).toEqual(['assessment.graded']);
-    expect(own('sms_notifications')).toEqual(['notification.copy']);
+    expect(governedBy('reminder_emails')).toEqual(['session.reminder', 'assessment.reminder']);
+    expect(governedBy('result_emails')).toEqual(['assessment.graded']);
+    expect(governedBy('inbox_copy_emails')).toEqual(['notification.copy']);
   });
 
-  it('treats the email switch as the master for optional mail', () => {
-    const allButEmail = {
-      ...OFF,
-      sms_notifications: true,
-      push_notifications: true,
-      weekly_reports: true,
+  it('sends no optional mail with only the master switch on', () => {
+    for (const kind of kinds.filter((kind) => !isTransactional(kind))) {
+      expect(allows(kind, 'email', { ...OFF, email_enabled: true })).toBe(false);
+    }
+  });
+
+  it('treats the master switch as above all the others', () => {
+    const allButMaster = {
+      email_enabled: false,
+      update_emails: true,
+      reminder_emails: true,
+      result_emails: true,
+      inbox_copy_emails: true,
     };
     for (const kind of kinds.filter((kind) => !isTransactional(kind))) {
-      expect(allows(kind, 'email', allButEmail)).toBe(false);
+      expect(allows(kind, 'email', allButMaster)).toBe(false);
     }
   });
 

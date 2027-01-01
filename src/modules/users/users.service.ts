@@ -10,7 +10,7 @@ import { RateLimiterService } from '../../core/cache/rate-limiter.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import { Role, UserStatus } from '../../generated/prisma/enums';
 import { AccountMailer } from '../identity/account-mailer.service';
-import { PasswordHasher } from '../identity/password-hasher.service';
+import { NO_PASSWORD, PasswordHasher } from '../identity/password-hasher.service';
 import { PasswordPolicyService } from '../identity/password-policy.service';
 import { PasswordTokenService } from '../identity/password-token.service';
 import { SessionService } from '../identity/session.service';
@@ -23,8 +23,6 @@ import type {
 import type { UserCountsDto, UserDto } from './dto/users.responses';
 import { UsersRepository, UserWithProfile } from './users.repository';
 
-/** Stored when an account has no password yet; it can never verify. */
-const NO_PASSWORD = '!no-password';
 /** Roles that teach, and so need a tutor profile. */
 const TEACHING_ROLES = new Set<Role>([Role.TUTOR, Role.TRAINER]);
 
@@ -65,6 +63,19 @@ export class UsersService {
     return this.present(await this.require(id));
   }
 
+  /** An admin adds trainers; every other account is the super admin's to add. */
+  async createAs(actor: AuthenticatedUser, input: CreateUserDto): Promise<UserDto> {
+    if (actor.role !== Role.SUPER_ADMIN) {
+      if (input.role !== Role.TRAINER) {
+        throw DomainError.forbidden('An admin can only add trainers here.');
+      }
+      if (input.password) {
+        throw DomainError.forbidden('Trainers choose their own password from the emailed link.');
+      }
+    }
+    return this.create(input);
+  }
+
   async create(input: CreateUserDto): Promise<UserDto> {
     if (await this.users.emailTaken(input.email)) throw emailTaken();
     if (input.role === Role.SUPER_ADMIN) await this.assertNoSuperAdmin();
@@ -81,6 +92,9 @@ export class UsersService {
 
   async update(actor: AuthenticatedUser, id: string, input: UpdateUserDto): Promise<UserDto> {
     const existing = await this.require(id);
+    // The users route is the super admin's, but the tutors screen reaches this as an admin: a
+    // tutor record outlives a promotion, and must not become a way to edit an admin's account.
+    this.assertMayManage(actor, existing);
     const data: Parameters<UsersRepository['update']>[1] = {};
 
     if (input.email && input.email.toLowerCase() !== existing.email.toLowerCase()) {
@@ -115,6 +129,13 @@ export class UsersService {
     return this.present(await this.save(id, data, profile, endSessions ? 'account_changed' : null));
   }
 
+  /** The signed-in person's own phone number; an explicit null clears it. */
+  async updateOwnPhone(id: string, phone: string | null): Promise<UserDto> {
+    const { profile } = await this.require(id);
+    const names = { firstName: profile?.firstName ?? '', lastName: profile?.lastName ?? '' };
+    return this.present(await this.save(id, {}, { ...names, phone }, null));
+  }
+
   async updateRole(actor: AuthenticatedUser, id: string, role: Role): Promise<UserDto> {
     const user = await this.require(id);
     if (user.role === role) return this.present(user);
@@ -141,8 +162,7 @@ export class UsersService {
   }
 
   async uploadAvatar(actor: AuthenticatedUser, id: string, input: UploadAvatarDto) {
-    this.assertSelfOrAdmin(actor, id);
-    const user = await this.require(id);
+    const user = await this.requirePictureOwner(actor, id);
     const file = decodeUpload(
       input,
       IMAGE_TYPES,
@@ -162,8 +182,7 @@ export class UsersService {
   }
 
   async deleteAvatar(actor: AuthenticatedUser, id: string): Promise<UserDto> {
-    this.assertSelfOrAdmin(actor, id);
-    const user = await this.require(id);
+    const user = await this.requirePictureOwner(actor, id);
     const key = user.profile?.avatarKey;
     if (!key) throw DomainError.notFound('No avatar to delete');
     await this.users.setAvatarKey(user, null);
@@ -172,8 +191,10 @@ export class UsersService {
   }
 
   /** Sends a fresh "set up your account" link; the earlier link stops working. */
-  async resendInvitation(id: string): Promise<void> {
+  async resendInvitation(actor: AuthenticatedUser, id: string): Promise<void> {
     const user = await this.require(id);
+    // A new link retires the account's pending one, a password reset included.
+    this.assertMayManage(actor, user);
     const limit = await this.rateLimiter.hit(`invite:${id}`, 5, 3600);
     if (!limit.allowed) {
       throw DomainError.tooMany(
@@ -232,6 +253,13 @@ export class UsersService {
   ): Promise<UserWithProfile> {
     const user = await this.users.update(id, data, profile);
     if (TEACHING_ROLES.has(user.role)) await this.users.ensureTutorProfile(id);
+    // A set-up or reset link was sent to the address, and for the account, as they were: after
+    // a new email or password, or once the account is switched off, it must stop working.
+    const retiresLinks =
+      data.email !== undefined ||
+      data.passwordHash !== undefined ||
+      (data.status !== undefined && data.status !== UserStatus.ACTIVE);
+    if (retiresLinks) await this.tokens.revokeAll(id);
     if (endSessionsReason) await this.sessions.revokeAllForUser(id, endSessionsReason);
     return user;
   }
@@ -267,9 +295,18 @@ export class UsersService {
     }
   }
 
-  private assertSelfOrAdmin(actor: AuthenticatedUser, id: string): void {
-    if (actor.id === id || actor.role === Role.SUPER_ADMIN || actor.role === Role.ADMIN) return;
-    throw DomainError.forbidden('You can only change your own profile picture.');
+  /** Your own picture, or as an admin that of someone you manage. */
+  private async requirePictureOwner(
+    actor: AuthenticatedUser,
+    id: string,
+  ): Promise<UserWithProfile> {
+    const self = actor.id === id;
+    if (!self && actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN) {
+      throw DomainError.forbidden('You can only change your own profile picture.');
+    }
+    const user = await this.require(id);
+    if (!self) this.assertMayManage(actor, user);
+    return user;
   }
 
   private async present(user: UserWithProfile): Promise<UserDto> {

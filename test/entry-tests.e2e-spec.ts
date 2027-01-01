@@ -82,6 +82,10 @@ describe('Entry tests for active cohorts', () => {
       ['Cloud', 'application', 20, ['Cloud']],
       ['Cybersecurity', 'application', 20, ['Networks', 'Cryptography']],
     ]);
+    expect(written.map((a) => [a.knowledgeQuestions, a.aptitudeQuestions])).toEqual([
+      [10, 10],
+      [10, 10],
+    ]);
     // Asking again while they are being written starts nothing new.
     expect(actions(await provisioning.provisionCohort(id))).toEqual({
       Cybersecurity: 'waiting',
@@ -119,6 +123,34 @@ describe('Entry tests for active cohorts', () => {
     expect(await ctx.prisma.assessmentDistribution.count()).toBe(2);
   });
 
+  it('sizes the two sections as the cohort says', async () => {
+    const created = await cohort({
+      tracks: [cyber],
+      entryKnowledgeQuestions: 12,
+      entryAptitudeQuestions: 20,
+    }).expect(201);
+    expect(created.body.data).toMatchObject({
+      entryKnowledgeQuestions: 12,
+      entryAptitudeQuestions: 20,
+    });
+    const id = created.body.data.id as string;
+    await provisioning.provisionCohort(id);
+    await runGenerations();
+    await provisioning.provisionCohort(id);
+    // 32 questions need more than the usual 30 minutes.
+    expect((await distributions(id)).body.data.distributions[0].time_limit_minutes).toBe(48);
+    const sections = await ctx.prisma.assessmentQuestion.groupBy({
+      by: ['section'],
+      _count: true,
+      orderBy: { section: 'asc' },
+    });
+    expect(sections.map((row) => [row.section, row._count])).toEqual([
+      ['aptitude', 20],
+      ['track_knowledge', 12],
+    ]);
+    expect((await cohort({ entryAptitudeQuestions: 0 })).status).toBe(400);
+  });
+
   it('follows the application window and covers a track added later', async () => {
     const form = await ctx.prisma.applicationForm.create({ data: { name: 'Apply', fields: [] } });
     const id = (
@@ -152,9 +184,35 @@ describe('Entry tests for active cohorts', () => {
     });
   });
 
+  it('writes them for an upcoming cohort that takes applications', async () => {
+    const form = await ctx.prisma.applicationForm.create({ data: { name: 'Apply', fields: [] } });
+    const id = (
+      await cohort({
+        status: 'UPCOMING',
+        tracks: [cyber],
+        acceptingApplications: true,
+        applicationFormId: form.id,
+        applicationStartAt: '2027-01-10',
+        applicationEndAt: '2027-02-10',
+      }).expect(201)
+    ).body.data.id as string;
+    expect(actions(await provisioning.provisionCohort(id))).toEqual({
+      Cybersecurity: 'generating',
+    });
+    await runGenerations();
+    expect(actions(await provisioning.provisionCohort(id))).toEqual({ Cybersecurity: 'opened' });
+    expect(await provisioning.provisionActive()).toBe(1);
+  });
+
   it('leaves a cohort alone when it is not active, has a draft, or keeps failing', async () => {
     const draft = (await cohort({ status: 'DRAFT' }).expect(201)).body.data.id as string;
     expect(await provisioning.provisionCohort(draft)).toEqual([]);
+
+    // An upcoming cohort needs its tests only once it takes applications.
+    const later = { startDate: '2027-10-01', endDate: '2028-03-01', tracks: [cyber] };
+    const next = (await cohort({ name: 'Next', status: 'UPCOMING', ...later }).expect(201)).body
+      .data.id as string;
+    expect(await provisioning.provisionCohort(next)).toEqual([]);
 
     const id = (await cohort({ name: 'Cohort 8', tracks: [cyber] }).expect(201)).body.data
       .id as string;

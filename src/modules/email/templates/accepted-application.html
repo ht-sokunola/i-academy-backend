@@ -96,29 +96,31 @@
               </div>
               <div style="color: #4a4a4a; font-size: 14px; line-height: 1.6; margin-bottom: 24px">
                 <p style="margin-bottom: 16px">
-                  Congratulations! On behalf of Heirs Technologies Training Center (Heirs Tech Academy), we
-                  are delighted to extend to you an offer to join the {{ .Year }} cohort of
-                  our {{ .TrackName }} Training Program.
+                  Congratulations! On behalf of Heirs Technologies Training Centre (Heirs Tech Academy), we
+                  are delighted to extend to you {{ .OfferSummary }}.
                 </p>
 
                 <p style="margin-bottom: 16px">
                   Our admissions team was impressed by your passion towards becoming one of
                   Africa's finest technology talents helping to solve the continent's problems
-                  using technology. You should be very proud of your achievement of being amongst
-                  the {{ .AcceptedApplicants }} participants selected for this cohort out of {{
-                  .TotalApplicants }} applicants.
+                  using technology. {{ .SelectionNote }}
                 </p>
 
                 <p style="margin-bottom: 16px">
                   We are incredibly excited to have you potentially join our growing tech
-                  community. Kindly watch out for a second email sharing next steps and details of
-                  the physical orientation and onboarding program.
+                  community. Please open your application to read the terms and accept or decline
+                  your place. Once you accept, we will email you the next steps.
+                </p>
+
+                <p style="margin: 24px 0; text-align: center">
+                  <a href="{{ .PortalUrl }}"
+                    style="display: inline-block; background: #fe0000; color: #ffffff; text-decoration: none; padding: 14px 32px; border-radius: 50px; font-weight: 600; font-size: 14px">View Your Offer</a>
                 </p>
 
                 <p style="margin-bottom: 16px">
-                  If you have any specific inquiries about the training, please contact
-                  <a href="mailto:mercy.ajiboye@heirstechnologies.com"
-                    style="color: #fe0000; text-decoration: none">Mercy Ajiboye</a>.
+                  If you have any specific enquiries about the training, please contact
+                  <a href="mailto:{{ .SupportEmail }}"
+                    style="color: #fe0000; text-decoration: none">the Heirs Tech Academy team</a>.
                 </p>
 
                 <p style="margin-bottom: 16px">
@@ -135,12 +137,8 @@
 
               <div class="signature">
                 <div style="font-weight: 700; color: #1a1a1a; font-size: 18px; margin-bottom: 4px">
-                  Mercy Ajiboye
+                  Heirs Tech Academy
                 </div>
-                <div style="color: #fe0000; font-weight: 600; font-size: 14px; margin-bottom: 4px">
-                  Program Coordinator
-                </div>
-                <div style="color: #666; font-size: 14px; margin-bottom: 16px">Heirs Tech Academy</div>
               </div>
             </td>
           </tr>

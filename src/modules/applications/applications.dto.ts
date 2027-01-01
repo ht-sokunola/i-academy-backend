@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -95,6 +95,39 @@ export class ListApplicationsQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() cohortId?: string;
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() applicationFormId?: string;
+}
+
+/** The list's filters without the paging: an export takes every matching application. */
+export class ExportApplicationsQueryDto extends OmitType(ListApplicationsQueryDto, [
+  'page',
+  'limit',
+  'skip',
+] as const) {}
+
+export class ExportedApplicationDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() firstName!: string;
+  @ApiProperty() lastName!: string;
+  @ApiProperty() email!: string;
+  @ApiProperty({ type: String, nullable: true }) phone!: string | null;
+  @ApiProperty({ enum: ApplicationStatus, enumName: 'ApplicationStatus' })
+  status!: ApplicationStatus;
+  @ApiProperty({ type: String, nullable: true, description: 'The cohort’s name' })
+  cohort!: string | null;
+  @ApiProperty({ type: String, nullable: true, description: 'The track’s name' })
+  track!: string | null;
+  @ApiProperty({ type: String, nullable: true, description: 'The application form’s name' })
+  applicationForm!: string | null;
+  @ApiProperty({ format: 'date-time' }) submittedAt!: string;
+  @ApiProperty({ type: String, format: 'date-time', nullable: true }) reviewedAt!: string | null;
+}
+
+export class ApplicationExportDto {
+  @ApiProperty({ type: [ExportedApplicationDto] }) applications!: ExportedApplicationDto[];
+  @ApiProperty({ description: 'How many applications match, whatever the limit' }) total!: number;
+  @ApiProperty({ description: 'The most rows one export returns' }) limit!: number;
+  @ApiProperty({ description: 'True when more applications match than were returned' })
+  truncated!: boolean;
 }
 
 export class ResponseItemDto {

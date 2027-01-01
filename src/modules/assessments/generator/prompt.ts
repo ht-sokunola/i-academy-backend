@@ -45,7 +45,10 @@ export const OUTPUT_SCHEMA = {
 
 export const SYSTEM = `You write assessment questions for Heirs Tech Academy, a technology training academy in Nigeria. Staff use your questions in timed, auto-marked tests, so every question has to be markable by comparing the chosen option with one right answer.
 
-There are two kinds of test. An "application" test is an entry test for people applying to a training track: it measures aptitude and readiness for the track (reasoning, basic digital literacy, the fundamentals the track builds on), not mastery of material the track itself teaches. A "track" test is for students already enrolled, and checks what the track has taught.
+There are two kinds of test. An "application" test is an entry test for people applying to a training track. It has two sections, and you are asked for one section at a time:
+- "track_knowledge": general knowledge of the track's field. What someone interested in the field would know before training: its basic ideas, common terms, everyday tools and what the work involves. Not mastery of material the track itself teaches.
+- "aptitude": aptitude and logic only. Numerical, verbal, pattern and logical reasoning, with every fact needed given in the question. No technical content and nothing about the track's field.
+A "track" test is for students already enrolled, and checks what the track has taught on the topics staff chose.
 
 What makes a question usable here:
 - It stands alone. The candidate sees one question at a time, with no shared passage, image or earlier question to refer to.
@@ -53,7 +56,7 @@ What makes a question usable here:
 - A true_false question is a single clear statement, with options exactly ["True", "False"]. Mix true and false statements across the set.
 - The wording is plain British English, free of trick phrasing and double negatives, and fair to candidates for whom English is a second language.
 - The explanation says in one or two sentences why the right answer is right. Staff read it when reviewing the test.
-- The topic is a short label (two to four words) for the area the question covers.
+- The topic is a short label (two to four words) for the area the question covers. When the request lists topics to use, the topic is one of their names, copied exactly and without what it covers.
 - Questions in a set do not repeat each other or test the same fact twice.
 
 The course may be given as an identifier such as "comptia_a" or "network_engineer", or as a track name. "iq_test" means general reasoning: numerical, verbal and logical questions with no technical content.`;
@@ -63,9 +66,13 @@ export function userPrompt(spec: GenerationSpec): string {
     `Write ${spec.numQuestions} questions for this test.`,
     '',
     `Kind of test: ${spec.variant === 'application' ? 'application (entry test for applicants)' : 'track (test for enrolled students)'}`,
-    `Course: ${spec.courseType}`,
   ];
-  if (spec.trackName && spec.trackName !== spec.courseType) lines.push(`Track: ${spec.trackName}`);
+  const aptitude = spec.section === 'aptitude';
+  if (spec.section) lines.push(`Section: ${spec.section}`);
+  // The track is left out of the aptitude section, so it cannot colour the questions.
+  if (!aptitude) lines.push(`Course: ${spec.courseType}`);
+  if (!aptitude && spec.trackName && spec.trackName !== spec.courseType)
+    lines.push(`Track: ${spec.trackName}`);
   lines.push(`Difficulty: ${spec.difficulty}`);
   if (spec.candidateLevel) lines.push(`Candidate level: ${spec.candidateLevel}`);
   lines.push(
@@ -73,6 +80,18 @@ export function userPrompt(spec: GenerationSpec): string {
       ? 'Question types: mostly multiple_choice, with roughly a quarter true_false.'
       : `Question type: ${spec.questionType} only.`,
   );
+  if (aptitude) return lines.join('\n');
+  if (spec.topics.length) {
+    lines.push(
+      '',
+      'Every question must be on one of these topics. Spread them as evenly as the number of questions allows:',
+      ...spec.topics.map(({ title, description }) =>
+        // On its own line: beside the title, models copy it into the topic label too.
+        description ? `- ${title}\n  What it covers: ${description.slice(0, 500)}` : `- ${title}`,
+      ),
+    );
+    return lines.join('\n');
+  }
   if (spec.focusAreas.length) {
     lines.push('', 'Spread the questions across these focus areas:');
     lines.push(...spec.focusAreas.map((area) => `- ${area}`));

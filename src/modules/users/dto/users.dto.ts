@@ -4,6 +4,7 @@ import {
   IsEnum,
   IsOptional,
   IsString,
+  Length,
   MaxLength,
   MinLength,
   ValidateIf,
@@ -122,6 +123,15 @@ export class UpdateUserDto {
   @IsString()
   @MaxLength(20)
   phone?: string | null;
+}
+
+export class UpdateOwnProfileDto {
+  @ApiProperty({ type: String, nullable: true, description: 'Null clears it' })
+  @ValidateIf((_, value) => value !== null)
+  @Trim()
+  @IsString()
+  @Length(6, 20, { message: 'Enter a phone number of 6 to 20 characters.' })
+  phone!: string | null;
 }
 
 export class UpdateRoleDto {

@@ -1,6 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { AssessmentConfig } from '../../../config';
+import { Logger } from '@nestjs/common';
+import type { AiSettings } from '../../ai-provider/ai-provider.types';
 import { postJson } from './http';
 import { OUTPUT_SCHEMA, readQuestions, SYSTEM, userPrompt } from './prompt';
 import {
@@ -24,24 +23,21 @@ interface GeminiReply {
 }
 
 /** Writes questions with Google's Gemini API, asking for JSON that matches our schema. */
-@Injectable()
 export class GoogleQuestionGenerator extends QuestionGenerator {
   private readonly logger = new Logger(GoogleQuestionGenerator.name);
-  private readonly apiKey: string;
-  private readonly model: string;
 
-  constructor(config: ConfigService) {
+  constructor(
+    private readonly ai: Pick<AiSettings, 'apiKey' | 'model'>,
+    private readonly timeoutMs: number,
+  ) {
     super();
-    const { apiKey, model } = config.getOrThrow<AssessmentConfig>('assessment').ai;
-    this.apiKey = apiKey;
-    this.model = model;
   }
 
   async generate(spec: GenerationSpec): Promise<GeneratedQuestion[]> {
     const reply = (await postJson(
-      `${BASE_URL}/models/${encodeURIComponent(this.model)}:generateContent`,
+      `${BASE_URL}/models/${encodeURIComponent(this.ai.model)}:generateContent`,
       // The key goes in a header, never the URL, so it cannot end up in a log line.
-      { 'x-goog-api-key': this.apiKey },
+      { 'x-goog-api-key': this.ai.apiKey },
       {
         systemInstruction: { parts: [{ text: SYSTEM }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt(spec) }] }],
@@ -50,12 +46,13 @@ export class GoogleQuestionGenerator extends QuestionGenerator {
           responseJsonSchema: OUTPUT_SCHEMA,
         },
       },
+      this.timeoutMs,
     )) as GeminiReply;
 
     const candidate = reply.candidates?.[0];
     this.logger.log(
       {
-        model: reply.modelVersion ?? this.model,
+        model: reply.modelVersion ?? this.ai.model,
         finishReason: candidate?.finishReason,
         inputTokens: reply.usageMetadata?.promptTokenCount,
         outputTokens: reply.usageMetadata?.candidatesTokenCount,

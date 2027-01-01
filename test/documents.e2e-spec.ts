@@ -456,6 +456,9 @@ describe('Document verification', () => {
         .set(as(admin))
         .expect(200);
       expect(review.body.data).toMatchObject({ total: 2, total_pages: 2, has_next: true });
+      // `limit`, as every other list calls it.
+      const limited = await api().get(`${base}?limit=1`).set(as(admin)).expect(200);
+      expect(limited.body.data).toMatchObject({ page_size: 1, total: 2, has_next: true });
       const none = await api()
         .get(`${base}?verification_status=verified`)
         .set(as(admin))

@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -19,6 +20,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail, PlainText } from '../../common/transformers';
@@ -48,17 +50,53 @@ export class ListQueryDto {
   @Min(1)
   page = 1;
 
+  /** `page_size` as it was sent. Private, so validation's whitelist does not see a stray field. */
+  #pageSize?: number;
+
+  /**
+   * How many rows a page holds. Every other list in the service calls this `limit`; a list
+   * that also accepts that name (`LimitListQueryDto`, the notification lists) declares it,
+   * and whichever arrived is read here. That keeps everything after the controller on one
+   * name and the answer in its `page_size` shape.
+   */
   @ApiPropertyOptional({ minimum: 1, maximum: 100, default: 20 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(100)
-  page_size = 20;
+  get page_size(): number {
+    return this.#pageSize ?? (this as { limit?: number }).limit ?? 20;
+  }
+
+  set page_size(value: number) {
+    this.#pageSize = value;
+  }
 
   get skip(): number {
     return (this.page - 1) * this.page_size;
   }
+}
+
+/**
+ * A `page_size` list that also takes `limit`, so no list in the API refuses the name the
+ * others use. Every list in this module is built on it.
+ */
+export class LimitListQueryDto extends ListQueryDto {
+  /** Another name for `page_size`. `page_size` wins when both are sent. */
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 100,
+    description: 'Another name for page_size, as the other lists call it.',
+  })
+  @IsOptional()
+  @Transform(({ value, obj }: { value: unknown; obj: Record<string, unknown> }) =>
+    obj.page_size !== undefined || value === undefined || value === '' ? undefined : Number(value),
+  )
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }
 
 /** `{ <key>: items, total, page, page_size, total_pages, has_next, has_previous }`. */
@@ -89,7 +127,7 @@ export function listOf<K extends string, T, E extends object = object>(
   } & E;
 }
 
-export class ListAssessmentsQueryDto extends ListQueryDto {
+export class ListAssessmentsQueryDto extends LimitListQueryDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) course_type?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(40) difficulty?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(40) question_type?: string;
@@ -132,12 +170,51 @@ export class GenerateAssessmentDto {
   @IsIn(['multiple_choice', 'true_false', 'mixed'], { message: 'Choose a question type.' })
   question_type!: string;
 
-  @ApiProperty({ minimum: 1, maximum: 100 })
+  /** A test for enrolled students. An entry test is sized by its two sections instead. */
+  @ApiPropertyOptional({ minimum: 1, maximum: 100, description: 'Required unless an entry test' })
+  @ValidateIf((dto: GenerateAssessmentDto) => dto.variant !== 'application')
   @Type(() => Number)
-  @IsInt()
+  @IsInt({ message: 'Enter how many questions to write.' })
   @Min(1, { message: 'Ask for at least one question.' })
   @Max(100, { message: 'Ask for 100 questions or fewer.' })
-  num_questions!: number;
+  num_questions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    description: "Entry test only, required there: general knowledge of the track's field",
+  })
+  @ValidateIf((dto: GenerateAssessmentDto) => dto.variant === 'application')
+  @Type(() => Number)
+  @IsInt({ message: 'Enter how many track knowledge questions to write.' })
+  @Min(1, { message: 'Ask for at least one track knowledge question.' })
+  @Max(50, { message: 'Ask for 50 track knowledge questions or fewer.' })
+  knowledge_questions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 50,
+    description: 'Entry test only, required there: aptitude and logic',
+  })
+  @ValidateIf((dto: GenerateAssessmentDto) => dto.variant === 'application')
+  @Type(() => Number)
+  @IsInt({ message: 'Enter how many aptitude questions to write.' })
+  @Min(1, { message: 'Ask for at least one aptitude question.' })
+  @Max(50, { message: 'Ask for 50 aptitude questions or fewer.' })
+  aptitude_questions?: number;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      "Track test only: titles from the track's syllabus to draw the questions from. All of them when left out",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Choose at least one topic.' })
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  topics?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -160,7 +237,7 @@ export class GenerateAssessmentDto {
   variant?: string;
 }
 
-export class ListScoresQueryDto extends ListQueryDto {
+export class ListScoresQueryDto extends LimitListQueryDto {
   @ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'desc' })
   @IsOptional()
   @IsIn(['asc', 'desc'])
@@ -185,7 +262,7 @@ export class ListScoresQueryDto extends ListQueryDto {
   @ApiPropertyOptional() @IsOptional() @Transform(toBoolean) @IsBoolean() passed?: boolean;
 }
 
-export class ListDistributionsQueryDto extends ListQueryDto {
+export class ListDistributionsQueryDto extends LimitListQueryDto {
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() assessmentId?: string;
   @ApiPropertyOptional({ format: 'uuid', description: 'Required unless you are staff' })
   @IsOptional()
@@ -390,7 +467,7 @@ export class ListEventsQueryDto {
   event_type?: string;
 }
 
-export class MyAssignmentsQueryDto extends ListQueryDto {
+export class MyAssignmentsQueryDto extends LimitListQueryDto {
   @ApiPropertyOptional({ enum: AssessmentAssignmentStatus })
   @IsOptional()
   @IsEnum(AssessmentAssignmentStatus)

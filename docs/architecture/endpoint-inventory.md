@@ -40,20 +40,20 @@ the design: its routes now live under `/api/v1/assessments`, with the same paths
 snake_case fields and the same list shape (`{ <items>, total, page, page_size, total_pages,
 has_next, has_previous }`) that the screens' hooks and types already use. See decision 13.
 
-| Route                                                                                                                      | Who       | Notes                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------- |
-| `GET /assessments`                                                                                                         | Staff     | Filters as before. The list no longer carries questions.                                  |
-| `POST /assessments/generate`                                                                                               | Staff     | 202 with a `task_id`; the worker writes the questions.                                    |
-| `GET /assessments/task/:taskId`                                                                                            | Anyone    | `PENDING`, `PROCESSING`, `COMPLETED` or `FAILED`.                                         |
-| `GET /assessments/:id`                                                                                                     | Anyone    | Questions and answers for staff only.                                                     |
-| `GET /assessments/:id/scores`, `GET /assessments/scores/all`, `GET /assessments/score/:assessmentId`                       | Staff     |                                                                                           |
-| `GET /assessments/distributions`, `GET /assessments/distributions/:id`                                                     | Anyone    | Without a staff sign-in: open ones only, and the list needs `cohortId`.                   |
-| `POST /assessments/distributions`, `PUT …/:id`, `POST …/:id/publish`, `POST …/:id/close`, `GET …/:id/assignments`          | Staff     |                                                                                           |
-| `POST /assessments/sessions/start`                                                                                         | Anyone    | Applicants send `application_id` and `applicant_email`.                                   |
-| `PUT /assessments/sessions/:id/answers`, `POST …/:id/submit`, `GET …/:id`, `POST …/:id/events`, `POST /assessments/submit` | The taker | A signed-in taker's session answers only to them; an applicant's to whoever holds its id. |
-| `GET /assessments/sessions/:id/events`, `GET …/:id/summary`                                                                | Staff     |                                                                                           |
-| `GET /assessments/my-assignments`                                                                                          | Signed in |                                                                                           |
-| `GET /assessments/my-assignments/:id`                                                                                      | Signed in | One row of the list above, same shape. 404 unless it is the caller's own (staff too).     |
+| Route                                                                                                                      | Who       | Notes                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /assessments`                                                                                                         | Staff     | Filters as before. The list no longer carries questions.                                                                                                                         |
+| `POST /assessments/generate`                                                                                               | Staff     | 202 with a `task_id`; the worker writes the questions. `application`: `track_id`, `knowledge_questions`, `aptitude_questions`. `track`: `num_questions`, `topics` (decision 48). |
+| `GET /assessments/task/:taskId`                                                                                            | Anyone    | `PENDING`, `PROCESSING`, `COMPLETED` or `FAILED`.                                                                                                                                |
+| `GET /assessments/:id`                                                                                                     | Anyone    | Questions and answers for staff only.                                                                                                                                            |
+| `GET /assessments/:id/scores`, `GET /assessments/scores/all`, `GET /assessments/score/:assessmentId`                       | Staff     |                                                                                                                                                                                  |
+| `GET /assessments/distributions`, `GET /assessments/distributions/:id`                                                     | Anyone    | Without a staff sign-in: open ones only, and the list needs `cohortId`.                                                                                                          |
+| `POST /assessments/distributions`, `PUT …/:id`, `POST …/:id/publish`, `POST …/:id/close`, `GET …/:id/assignments`          | Staff     |                                                                                                                                                                                  |
+| `POST /assessments/sessions/start`                                                                                         | Anyone    | Applicants send `application_id` and `applicant_email`.                                                                                                                          |
+| `PUT /assessments/sessions/:id/answers`, `POST …/:id/submit`, `GET …/:id`, `POST …/:id/events`, `POST /assessments/submit` | The taker | A signed-in taker's session answers only to them; an applicant's to whoever holds its id.                                                                                        |
+| `GET /assessments/sessions/:id/events`, `GET …/:id/summary`                                                                | Staff     |                                                                                                                                                                                  |
+| `GET /assessments/my-assignments`                                                                                          | Signed in |                                                                                                                                                                                  |
+| `GET /assessments/my-assignments/:id`                                                                                      | Signed in | One row of the list above, same shape. 404 unless it is the caller's own (staff too).                                                                                            |
 
 What the frontend has to change at cutover:
 
@@ -198,6 +198,11 @@ studentId, studentNumber, cohortId, trackId, issuedAt, revokedAt, revokedReason,
 `verifyUrl` is `WEB_BASE_URL/verify/<code>`, the portal's public page. Issue, bulk issue and
 revoke are POSTs, so each is a row in the audit log like every other change.
 
+Round 7: the PDF embeds its typeface (Geist, OFL), so names print with their dots and tone
+marks (Ṣọlá Adébáyọ̀); no route, field or status changed. The portal now has the list at
+`/superadmin/certificates` and, read-only, at `/trainer/certificates` (trainers and tutors),
+both on `GET /` and `GET /:id/pdf` above. The demo seed issues four certificates.
+
 ## Dropped: `POST /api/v1/api-keys/generate`
 
 The old route was public: anyone could create an API key, stored in plain text. Nothing in the
@@ -209,7 +214,11 @@ the old API is switched off.
 
 - Tokens: see decision 3. `POST /auth/logout` no longer needs `refreshToken` in the body.
 - `POST /auth/consume-nonce` no longer needs a bearer token (applicants are not signed in).
-- `POST /users`: `password` is optional; staff and tutors always get a set-up link.
+- `POST /users`: `password` is optional; staff and tutors always get a set-up link. An admin may add
+  trainers only, and may not send a password (decision 59).
+- `POST /auth/change-password` (new): `currentPassword` and `password` (decision 58).
+- `POST /cohorts` and `PATCH /cohorts/:id` answer 400 on a date field when it overlaps with another
+  cohort; an `UPCOMING` cohort may take applications (decision 56).
 - Errors carry `code`, `statusCode` and `requestId`; `error.message` moved to `message`.
 - Access rules tightened on four `users` routes: see decision 6.
 - `PUT /role-permissions` rejects unknown roles (the old API answered 500).
@@ -432,17 +441,24 @@ the old API is switched off.
     id or its exact name.
   - Not built: `/subscriptions` (browser push), `/stats`, `/sessions`. No screen calls them.
     `scheduled_at` and `data` are rejected.
-  - Preferences: the four stored switches now decide which optional emails a person gets
-    (decision 30). The request and response fields are unchanged. What each governs:
-    - `email_notifications` (default on): session invitations, changes and cancellations; a new
-      assessment; an assessment that closed unattempted. It is also the master switch: off stops
-      every optional email.
-    - `push_notifications` (default on): reminders, by email. A session about to start, an
-      assessment about to close. There is no browser push.
-    - `weekly_reports` (default on): the score by email once an assessment is marked. There is
-      no weekly report.
-    - `sms_notifications` (default off): an email copy of each notification staff send to the
-      person's portal inbox. There is no SMS.
+  - Preferences: five switches decide which optional emails a person gets (decisions 30 and
+    34). `GET /preferences` and `PUT /preferences` answer
+    `{ email_enabled, update_emails, reminder_emails, result_emails, inbox_copy_emails }`.
+    - `email_enabled` (default on): the master switch. Off stops every optional email.
+    - `update_emails` (default on): session invitations, changes and cancellations; a new
+      assessment; an assessment that closed unattempted.
+    - `reminder_emails` (default on): a session about to start, an assessment about to close.
+    - `result_emails` (default on): the score once an assessment is marked.
+    - `inbox_copy_emails` (default off): an email copy of each notification staff send to the
+      person's portal inbox.
+    - **Changed in round 7 (decision 34)**: these replace `email_notifications` (now
+      `email_enabled`, with its second job moved to the new `update_emails`),
+      `push_notifications` (`reminder_emails`), `weekly_reports` (`result_emails`) and
+      `sms_notifications` (`inbox_copy_emails`). Responses use the new names only. `PUT` still
+      accepts the old names, deprecated: each is read as its new field, the new name wins when
+      both are sent, and a request using an old name may omit `update_emails` (its stored value
+      is kept). Otherwise `PUT` is a replacement and needs all five; a missing or non-boolean
+      switch is 400.
     - Never switchable: account set-up, password reset, account locked, the application link
       and every email about an application (received, entry test, decision, onboarding,
       documents), an email staff write from the Communication screens, a certificate.
@@ -496,3 +512,158 @@ queues: [{ name, reachable, waiting, active, failed, delayed, oldestWaitingAgeSe
 workers }], email: { transport }, storage: { driver }, ai: { provider, configured },
 meetings: { provider } }`. Names and counts only; never a secret or connection string.
     `/health/live` and `/health/ready` are unchanged and public.
+- **Cohorts: activation is confirmed (decision 35)**
+  - `POST /cohorts` and `PATCH /cohorts/:id`: 403 when anyone but a super admin would end an active
+    cohort before its end date (decision 50).
+  - `POST /cohorts` and `PATCH /cohorts/:id` take `completeActiveCohort` (boolean, optional).
+    Making a cohort `ACTIVE` while another is active answers 409 `ACTIVE_COHORT_EXISTS`
+    (`field: 'status'`, the message names the active cohort) unless it is `true`; with it the
+    active cohort is completed and its applications closed, as before. Ignored otherwise.
+- **Sign-ins on the audit log (decision 36)**
+  - No route changed. `audit_logs` rows for `POST /auth/login`, `/auth/refresh`,
+    `/auth/google-login` and `/auth/microsoft-login` now carry `userId`, `userEmail` and
+    `userRole` when the account exists (successful or refused); unknown addresses and rejected
+    tokens stay without one. An admin's `GET /audit-logs` therefore includes sign-ins by
+    everyone but super admins.
+- **Emails (decision 37)**
+  - No route changed. Sign-in links in emails point at `/` (were `/login`). New optional
+    setting `EMAIL_SUPPORT_ADDRESS`.
+- **At-risk rules (decision 38)**
+  - `GET` / `PUT /meetings/attendance-settings`: two more rules,
+    `at_risk_min_marked_sessions` (1 to 100, default 3) and
+    `at_risk_min_assessment_pass_percentage` (0 to 100, default 50). Super admin only to change;
+    `PUT /meetings/attendance-settings/:id` refuses them (400 on the field), and a meeting's
+    settings always show the academy's values.
+  - `GET /students/at-risk`: `thresholds` is now
+    `{ attendancePercentage, minMarkedSessions, assessmentPassPercentage }`; an
+    `attendance_below_minimum` reason adds `minimumMarked`. Attendance flags nobody with fewer
+    marked sessions than the minimum. Same rule for `atRisk` on `GET /students` and
+    `metrics.atRiskStudents` on the dashboards.
+  - `GET /meetings/attendance/overview`: `at_risk` is now
+    `{ threshold, min_marked_sessions, count, students }`; it applies the same minimum and
+    lists enrolled students only. `stats.below_threshold_count` follows it.
+- **Meetings**
+  - 422 `MEETING_PROVIDER_NOT_SET` now reads "The super admin can choose …" (it said "An admin",
+    who cannot).
+- **Applications export (decision 39)**
+  - New: `GET /applications/export` (admins). The list's filters (`status`, `search`,
+    `cohortId`, `trackId`, `applicationFormId`); `page` and `limit` are refused (400). `data` is
+    `{ applications: [{ id, firstName, lastName, email, phone, status, cohort, track,
+applicationForm, submittedAt, reviewedAt }], total, limit, truncated }`, newest first, at
+    most 5,000 rows; `cohort`, `track` and `applicationForm` are names. Each successful export
+    writes one `audit_logs` row: `/api/v1/applications/export?rows=…&total=…&truncated=…`
+    followed by the filters sent.
+- **Notifications (decision 39)**
+  - New: `GET /notifications/:id/recipients/count` (staff; trainers and tutors their own
+    notifications). `{ notification_id, status: 'draft' | 'sent', recipients }`: for a draft,
+    how many people sending it now as the caller would reach; for a sent one, how many it
+    reached.
+  - `GET /notifications` and `GET /notifications/me` accept `limit` (1 to 100) as another name
+    for `page_size`; `page_size` wins when both are sent. The response shape is unchanged.
+- **Security review (round 8)**
+  - `GET /cohorts/:id/students`: a trainer or tutor now gets only the students on the tracks
+    they teach in that cohort (as on `GET /students`); admins still get everyone. It used to
+    return the whole cohort to anyone teaching one of its tracks.
+  - `PATCH /tutors/:id` with `email`, `firstName`, `lastName` or `phone`: 403 "Only the super
+    admin can change an admin account." when an admin sends it for a tutor record whose account
+    is now an admin or the super admin. The super admin is not affected.
+  - `PATCH /users/:id`, `PATCH /users/:id/status`, `DELETE /users/:id`, `PATCH /tutors/:id`: a
+    change of email or password, or a status other than `ACTIVE`, retires any unused set-up or
+    reset link for that account (`POST /auth/reset-password` then answers 400 `LINK_INVALID`).
+    After correcting an email, send the invitation again.
+  - `POST /resources`, `PATCH /resources/:id`: `url` and `thumbnail` naming a stored file by the
+    bucket's full address are held to the same rule as a key: 400 on `url` or `thumbnail` when
+    the file belongs to another track.
+  - Rate limits for signed-in callers are counted per account, not per session.
+- **Onboarding, documents and enrolment (decisions 41 and 42)**
+  - `PATCH /applications/:id/documents/:documentId/review` and
+    `PATCH /applications/:id/documents/bulk-review`: once every onboarding document is approved
+    the student becomes `ONBOARDING_ACCEPTED` (shown as Verified), no longer `ENROLLED`, and the
+    account is not activated by it. A verified student whose document is then rejected goes to
+    `ONBOARDING_REJECTED`.
+  - `PATCH /students/:id` with `status: "ENROLLED"` and `POST /students` (status `ENROLLED`, the
+    default): send the welcome email (`onboarding-complete`: sign-in link, student number,
+    track, cohort and dates when the record has them), once per student ever. Activating a
+    `PENDING` account still happens here.
+  - `POST /auth/register-applicant` always answers 200 for an open cohort; the 409 `ALREADY_APPLIED` is
+    gone. Someone who has applied is emailed a link to their application instead.
+  - New: `POST /auth/applicant-link` `{ email }` (always the same answer) and
+    `POST /auth/applicant-link/open` `{ token }`, which returns `{ applicationId, applicantEmail }`.
+  - `POST /auth/login` no longer answers 423: every failed password sign-in is the same 401.
+  - Uploads on an application form answer 429 after 30 files for one link.
+  - `POST /auth/register-applicant`: takes `{ email }` only. Sending `password` is a 400.
+  - `PATCH /students/:id` to `ONBOARDING_ACCEPTED` or `ENROLLED`, and `POST /students` for someone
+    with an open application: 409 `DOCUMENTS_NOT_APPROVED` until the documents are approved.
+  - `GET /students/:id/documents/verification`: new `enrolment: { ready, required, missing,
+pendingReview, rejected }`, null with no application.
+  - `POST /applications/:id/onboarding/documents`: also open to admins, for the student. An
+    admin's upload replaces a rejected file of the same kind too.
+  - `POST /applications/:id/onboarding`: sends `onboarding-received` ("Onboarding Documents
+    Received"), not the welcome.
+  - `POST /applications/:id/onboarding/documents`: an upload replaces the applicant's
+    unreviewed file of the same kind (`metadata.type`), deleting the replaced object; a reviewed
+    file is kept. The same file for the same kind sent again changes nothing (same document
+    id). The limit of 20 counts what is left after the replacement.
+  - `GET /students/:id` (admins and the student; `[]` for a teacher): new
+    `onboardingDocuments: [{ id, fileName, fileType, documentType, uploadedAt, url,
+reviewStatus, reviewedAt, rejectionReason, automaticCheckStatus }]`, newest first. These are
+    the reviewed-kind files on the student's application (`reviewStatus` is `pending`,
+    `approved` or `rejected`); `url` is a 15-minute link; `documentType` is the kind asked for
+    or null; `automaticCheckStatus` is `pending`, `completed`, `failed`, `skipped` or null.
+    `documents` is unchanged: files added to the student record itself.
+  - `GET /students/:id/documents/verification`: each document adds `documentType`,
+    `review: { status, reviewedAt, rejectionReason } | null` (the admin's decision) and
+    `automaticCheck: { status, error, detectedType, confidence, signatureDetected,
+signatureConfidence, typeMismatch, processedAt } | null` (the automatic reading). The body
+    adds `automaticCheckSummary` (what `summary` holds) and `reviewSummary.total`. The flat
+    `ocrStatus`, `reviewStatus`, … fields and `summary` remain, as the same facts under their
+    old names. The application is the one the student record names, else the latest under
+    their email.
+- **Assessments (decisions 40 and 43)**
+  - `POST /assessments/distributions/:id/publish`: assigns the cohort's `ENROLLED` students
+    only. `total_assignments` follows.
+  - `GET /assessments/my-assignments`: assigns open cohort assessments to an `ENROLLED` student
+    only. A student who is no longer enrolled keeps the rows they attempted.
+  - `POST /assessments/sessions/start`: 403 "This assessment is for students enrolled in its
+    cohort." for a cohort assessment when the caller's student record is not `ENROLLED`.
+  - `PATCH /students/:id` with a status other than `ENROLLED`: the student's cohort assignments
+    never started are deleted; started ones become `EXPIRED` and an open attempt ends unmarked.
+  - An attempt that passes its deadline with answers saved is marked from them (status
+    `COMPLETED`, `completed_at` = `expires_at`). `GET /assessments/sessions/:id`, the submit
+    responses and each row of the score lists add `auto_submitted: boolean`; the `SCORE` task's
+    `result` adds it too. `POST …/sessions/:id/submit` and `POST /assessments/submit` after the
+    deadline answer 200 with `auto_submitted: true` when saved answers were marked (the answers
+    in that late request are not counted), and 410 `SESSION_EXPIRED` only when nothing was
+    saved. `PUT …/answers` after the deadline stays 410; its message says when saved answers
+    were submitted. An attempt with nothing saved is `EXPIRED`, as before.
+  - `GET /assessments`, `GET /assessments/scores/all`, `GET /assessments/:id/scores`,
+    `GET /assessments/distributions`, `GET /assessments/distributions/:id/assignments` and
+    `GET /assessments/my-assignments` accept `limit` (1 to 100) as another name for
+    `page_size`; `page_size` wins when both are sent. The response shape is unchanged.
+- **Assessments: track scope for trainers and tutors (decision 44)**
+  - Admins unchanged. For a trainer or tutor, these answer 404 unless the record is for a track
+    they teach or they made it: `GET /assessments/:id`, `GET /assessments/:id/scores`,
+    `GET /assessments/score/:assessmentId`, `GET /assessments/distributions/:id`,
+    `PUT /assessments/distributions/:id`, `POST …/:id/publish`, `POST …/:id/close`,
+    `GET …/:id/assignments`, `GET /assessments/sessions/:id` (someone else's attempt),
+    `GET /assessments/sessions/:id/events`, `GET …/:id/summary`.
+  - `GET /assessments`, `GET /assessments/distributions` and `GET /assessments/scores/all`
+    return only those records to them; `average_score`, `pass_rate`, `attempt_count` and the
+    other figures count only what is returned.
+  - New: `POST /assessments/:id/retry` (staff who can see it): 202 with a new `task_id`; 409 unless the
+    assessment is `FAILED`.
+  - New, super admin only: `GET`, `PUT` and `DELETE /ai-provider`, and `POST /ai-provider/test`
+    (decision 49). Keys are never returned.
+  - `POST /assessments/generate`: 400 on `track_id` ("Choose a track you teach.") for a track
+    the trainer or tutor does not teach. At most 10 a minute per account (429 after).
+  - `POST /assessments/distributions` by a trainer or tutor: 400 on `assessment_id` for an
+    assessment outside their scope; 400 on `track_id` for a track they do not teach, and for a
+    `GROUP` distribution with no `track_id`.
+- **Profiles, track tutors and messages**
+  - New: `PATCH /users/me`, any signed-in user: changes their own phone number only; null clears it.
+  - New, admin only: `PUT /tracks/:id/tutors` sets the whole list. Anyone left out is taken off the
+    track, and the list may be empty.
+  - `PATCH /tutors/:id`: `phone: null` removes the number.
+  - Opening applications on a cohort with no tracks: 400 on `tracks` (decision 54).
+  - Default validation messages are in plain words ("Email must be a valid email address."). Codes and
+    field names are unchanged.

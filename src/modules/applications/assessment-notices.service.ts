@@ -84,7 +84,7 @@ export class AssessmentNoticesService extends PrismaRepository {
         status: {
           in: [ApplicationStatus.ASSESSMENT_SCHEDULED, ApplicationStatus.ASSESSMENT_SUBMITTED],
         },
-        cohort: { status: CohortStatus.ACTIVE },
+        cohort: { status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] } },
         assessmentAssignments: { some: { status: AssessmentAssignmentStatus.COMPLETED } },
         notices: { none: { kind: ApplicationNoticeKind.ASSESSMENT_GRADED } },
       },
@@ -116,7 +116,7 @@ export class AssessmentNoticesService extends PrismaRepository {
       {
         status: ApplicationStatus.ASSESSMENT_SCHEDULED,
         cohortId: { not: null },
-        cohort: { status: CohortStatus.ACTIVE },
+        cohort: { status: { in: [CohortStatus.ACTIVE, CohortStatus.UPCOMING] } },
         assessmentAssignments: { none: { status: AssessmentAssignmentStatus.COMPLETED } },
         notices: { none: { kind: ApplicationNoticeKind.ASSESSMENT_EXPIRED } },
       },

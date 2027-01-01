@@ -14,6 +14,8 @@ import { REDIS } from '../../core/redis/redis.constants';
 import { signInBlock } from './account-state';
 
 const AUTH_CACHE_TTL_SECONDS = 30;
+/** A page left while its tokens renew never sees the new ones, so the old token works a little longer. */
+const ROTATION_GRACE_MS = 30_000;
 const authKey = (sid: string) => `auth:sid:${sid}`;
 
 const sessionUser = {
@@ -105,7 +107,8 @@ export class SessionService extends PrismaRepository {
     });
     const now = this.clock.now();
     if (current.revokedAt) {
-      if (current.revokedReason === 'rotated') {
+      if (current.revokedReason !== 'rotated') return { ok: false, reason: 'revoked' };
+      if (now.getTime() - current.revokedAt.getTime() > ROTATION_GRACE_MS) {
         // A rotated token came back: assume theft and end the whole family (reuse detection).
         await this.revokeFamily(current.familyId, 'reuse');
         this.logger.warn(
@@ -114,7 +117,11 @@ export class SessionService extends PrismaRepository {
         );
         return { ok: false, reason: 'reuse' };
       }
-      return { ok: false, reason: 'revoked' };
+      // Signing out, a new password or deactivation ends every session of the family.
+      const live = await this.db.authSession.count({
+        where: { familyId: current.familyId, revokedAt: null },
+      });
+      if (!live) return { ok: false, reason: 'revoked' };
     }
     if (current.idleExpiresAt <= now || current.absoluteExpiresAt <= now) {
       await this.revoke(current.id, 'expired');
@@ -155,13 +162,20 @@ export class SessionService extends PrismaRepository {
     await this.forget(sessions.map((s) => s.id));
   }
 
-  async revokeAllForUser(userId: string, reason: string): Promise<void> {
-    const sessions = await this.db.authSession.findMany({
-      where: { userId, revokedAt: null },
-      select: { id: true },
+  /** Signing out: the session, and any other that renewing the same sign-in left behind. */
+  async revokeSignIn(sessionId: string, reason: string): Promise<void> {
+    const session = await this.db.authSession.findUnique({
+      where: { id: sessionId },
+      select: { familyId: true },
     });
+    if (session) await this.revokeFamily(session.familyId, reason);
+  }
+
+  async revokeAllForUser(userId: string, reason: string, exceptId?: string): Promise<void> {
+    const where = { userId, revokedAt: null, ...(exceptId ? { id: { not: exceptId } } : {}) };
+    const sessions = await this.db.authSession.findMany({ where, select: { id: true } });
     await this.db.authSession.updateMany({
-      where: { userId, revokedAt: null },
+      where,
       data: { revokedAt: this.clock.now(), revokedReason: reason },
     });
     await this.forget(sessions.map((s) => s.id));

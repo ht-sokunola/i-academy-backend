@@ -9,7 +9,7 @@ export interface MailedMeeting {
   endTime: Date;
   timezone: string;
   joinUrl: string;
-  participants: { email: string; userId: string | null; name: string | null }[];
+  participants: { email: string; userId: string | null; name: string | null; named: boolean }[];
 }
 
 /** Whoever scheduled, moved or cancelled the meeting. They are never emailed about it. */
@@ -114,6 +114,7 @@ export class MeetingMailer implements OnModuleDestroy {
         template,
         to: person.email,
         userId: person.userId ?? null,
+        named: person.named,
         subject,
         data: { ...shared, Name: person.name?.trim() || 'there', Email: person.email },
       })),
@@ -123,7 +124,7 @@ export class MeetingMailer implements OnModuleDestroy {
 
   private async queue(
     kind: NoticeKind,
-    messages: (OutboxMessage & { userId: string | null })[],
+    messages: (OutboxMessage & { userId: string | null; named: boolean })[],
   ): Promise<void> {
     // Defer past the current request, so it answers before any email is written.
     await new Promise((resolve) => setImmediate(resolve));
@@ -131,7 +132,11 @@ export class MeetingMailer implements OnModuleDestroy {
     let wanted: OutboxMessage[] = [];
     try {
       // People who switched these emails off are left out; guests have no switch.
-      wanted = await this.policy.recipients(kind, messages);
+      // As are students who have withdrawn since their cohort was invited.
+      const present = await this.policy.withoutWithdrawn(messages);
+      wanted = (await this.policy.recipients(kind, present)).map(
+        ({ named: _, ...message }) => message,
+      );
     } catch (err) {
       this.logger.error({ err, kind }, 'Meeting emails were not queued');
     }

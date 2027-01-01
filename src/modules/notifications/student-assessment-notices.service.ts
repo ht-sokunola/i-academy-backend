@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
+import { portalLinks } from '../../common/utils/portal-links';
 import type { AppConfig, AssessmentConfig, EmailConfig } from '../../config';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
@@ -10,6 +11,8 @@ import type { Prisma } from '../../generated/prisma/client';
 import {
   AssessmentAssignmentStatus,
   AssessmentDistributionStatus,
+  AssessmentTargetType,
+  StudentStatus,
   UserStatus,
 } from '../../generated/prisma/enums';
 import { formatDuration } from '../applications/application-mailer.service';
@@ -39,6 +42,11 @@ const STUDENTS = {
   userId: { not: null },
   applicationId: null,
   user: { status: UserStatus.ACTIVE },
+  // Someone who withdrew is told only about an assessment they were given by name.
+  OR: [
+    { distribution: { targetType: AssessmentTargetType.INDIVIDUAL } },
+    { NOT: { user: { student: { is: { status: StudentStatus.WITHDRAWN } } } } },
+  ],
 } satisfies Prisma.AssessmentAssignmentWhereInput;
 const COURSEWORK = {
   assessment: { variant: { not: APPLICATION_VARIANT } },
@@ -86,7 +94,9 @@ export class StudentAssessmentNotices extends PrismaRepository {
     const { notices } = config.getOrThrow<AssessmentConfig>('assessment');
     this.enabled = notices.enabled;
     this.reminderMs = notices.reminderDays * DAY_MS;
-    this.assessmentsUrl = `${config.getOrThrow<AppConfig>('app').webBaseUrl}/student/assessments`;
+    this.assessmentsUrl = portalLinks(
+      config.getOrThrow<AppConfig>('app').webBaseUrl,
+    ).studentAssessments();
     this.timeZone = config.getOrThrow<EmailConfig>('email').timezone;
   }
 

@@ -84,7 +84,11 @@ export class MeetingReminders extends PrismaRepository {
 
     const key = (email: string) =>
       `meeting-reminder:${meeting.id}:${meeting.startTime.toISOString()}:${email.toLowerCase()}`;
-    const allowed = await this.policy.recipients('session.reminder', meeting.participants);
+    const allowed = await this.policy.recipients(
+      'session.reminder',
+      // Invited with their cohort and withdrawn since: they are not expected any more.
+      await this.policy.withoutWithdrawn(meeting.participants),
+    );
     const written = await this.outbox.alreadyWritten(allowed.map((person) => key(person.email)));
     const startsAt = new Intl.DateTimeFormat('en-GB', {
       timeZone: meeting.timezone,

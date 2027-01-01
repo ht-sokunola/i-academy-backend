@@ -1,8 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaJSONSchemaOutputFormat } from '@anthropic-ai/sdk/helpers/beta/json-schema';
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { AssessmentConfig } from '../../../config';
+import { Logger } from '@nestjs/common';
+import type { AiSettings } from '../../ai-provider/ai-provider.types';
+import { anthropicBusy } from '../../ai-provider/anthropic-errors';
 import { OUTPUT_SCHEMA, SYSTEM, userPrompt } from './prompt';
 import {
   checkQuestions,
@@ -12,19 +12,18 @@ import {
   QuestionGenerator,
 } from './question-generator';
 
-/** Ten minutes: long sets with thinking can take several. The SDK retries twice on its own. */
-const REQUEST_TIMEOUT_MS = 10 * 60_000;
-
-@Injectable()
 export class ClaudeQuestionGenerator extends QuestionGenerator {
   private readonly logger = new Logger(ClaudeQuestionGenerator.name);
   private readonly client: Anthropic;
   private readonly model: string;
 
-  constructor(config: ConfigService) {
+  constructor(
+    { apiKey, model }: Pick<AiSettings, 'apiKey' | 'model'>,
+    private readonly timeoutMs: number,
+  ) {
     super();
-    const { apiKey, model } = config.getOrThrow<AssessmentConfig>('assessment').ai;
-    this.client = new Anthropic({ apiKey });
+    // `AiCaller` does the retrying, so the SDK's own would only multiply it.
+    this.client = new Anthropic({ apiKey, maxRetries: 0 });
     this.model = model;
   }
 
@@ -44,7 +43,7 @@ export class ClaudeQuestionGenerator extends QuestionGenerator {
           system: SYSTEM,
           messages: [{ role: 'user', content: userPrompt(spec) }],
         },
-        { timeout: REQUEST_TIMEOUT_MS },
+        { timeout: this.timeoutMs },
       );
     } catch (err) {
       throw toGenerationError(err);
@@ -74,8 +73,10 @@ export class ClaudeQuestionGenerator extends QuestionGenerator {
   }
 }
 
-function toGenerationError(err: unknown): GenerationError {
+function toGenerationError(err: unknown): Error {
   if (err instanceof GenerationError) return err;
+  const busy = anthropicBusy(err);
+  if (busy) return busy;
   if (
     err instanceof Anthropic.AuthenticationError ||
     err instanceof Anthropic.PermissionDeniedError ||
@@ -83,12 +84,6 @@ function toGenerationError(err: unknown): GenerationError {
     err instanceof Anthropic.NotFoundError
   ) {
     return new GenerationError(`The question service rejected the request (${err.status}).`, false);
-  }
-  if (err instanceof Anthropic.RateLimitError) {
-    return new GenerationError('The question service is rate limited.', true);
-  }
-  if (err instanceof Anthropic.APIConnectionError) {
-    return new GenerationError('The question service could not be reached.', true);
   }
   if (err instanceof Anthropic.APIError) {
     return new GenerationError(`The question service failed (${String(err.status)}).`, true);
