@@ -14,7 +14,6 @@ import {
   AssessmentSessionStatus,
   AssessmentStatus,
   AssessmentTargetType,
-  AttendanceStatus,
   CertificateStatus,
   CohortStatus,
   EnrollmentStatus,
@@ -66,8 +65,6 @@ import {
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 const SESSION_MINUTES = 90;
-/** Joining later than this counts as late (the attendance rules' default). */
-const LATE_AFTER_MINUTES = 10;
 const TERMS_VERSION = '1.0';
 
 export interface SeedOptions {
@@ -708,61 +705,6 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
     skipDuplicates: true,
   });
   tally.add('enrollments', onCourse.length, enrollments.count);
-
-  const attendanceRows: Prisma.AttendanceRecordCreateManyInput[] = verdicts.map((verdict) => {
-    const key = `${verdict.slug}:${verdict.email}`;
-    const late =
-      verdict.join !== null &&
-      verdict.join.getTime() - verdict.start.getTime() > LATE_AFTER_MINUTES * MINUTE;
-    const excused = verdict.join === null && demoChance(`excused:${key}`) < 0.25;
-    return {
-      id: demoId(`attendance:${key}`),
-      enrollmentId: enrollmentId(verdict.email),
-      sessionDate: verdict.start,
-      status: verdict.join
-        ? late
-          ? AttendanceStatus.LATE
-          : AttendanceStatus.PRESENT
-        : excused
-          ? AttendanceStatus.EXCUSED
-          : AttendanceStatus.ABSENT,
-      notes: excused ? 'Told the tutor in advance.' : null,
-      recordedAt: verdict.end,
-    };
-  });
-  for (const student of onCourse) {
-    const sessions: { key: string; date: Date; present: boolean }[] = [];
-    if (student.cohort === 'past') {
-      const total = student.status === StudentStatus.WITHDRAWN ? 4 : 6;
-      for (let index = 0; index < total; index++) {
-        sessions.push({
-          key: `past-${index}`,
-          date: at(-283 + index * 28),
-          present:
-            student.status === StudentStatus.WITHDRAWN
-              ? index < 2
-              : demoChance(`past:${student.n}:${index}`) >= 0.1,
-        });
-      }
-    } else if (student.status === StudentStatus.WITHDRAWN) {
-      sessions.push({ key: 'kick-off', date: at(-35), present: true });
-      sessions.push({ key: 'se-week-1', date: at(-28), present: false });
-    }
-    for (const session of sessions) {
-      attendanceRows.push({
-        id: demoId(`attendance:${session.key}:${student.email}`),
-        enrollmentId: enrollmentId(student.email),
-        sessionDate: session.date,
-        status: session.present ? AttendanceStatus.PRESENT : AttendanceStatus.ABSENT,
-        recordedAt: plus(session.date, SESSION_MINUTES),
-      });
-    }
-  }
-  const attendance = await tx.attendanceRecord.createMany({
-    data: attendanceRows,
-    skipDuplicates: true,
-  });
-  tally.add('attendance_records', attendanceRows.length, attendance.count);
 
   const progressRows: Prisma.ProgressSnapshotCreateManyInput[] = onCourse.flatMap((student) => {
     const start = cohortDates[student.cohort].start;

@@ -283,26 +283,12 @@ model Enrollment {
   completionDate DateTime?          @map("completion_date")
   createdAt      DateTime           @default(now()) @map("created_at")
   updatedAt      DateTime           @updatedAt @map("updated_at")
-  attendance     AttendanceRecord[]
   course         Course             @relation(fields: [courseId], references: [id])
   student        Student            @relation(fields: [studentId], references: [id])
   progress       ProgressSnapshot[]
 
   @@unique([studentId, courseId])
   @@map("enrollments")
-}
-
-model AttendanceRecord {
-  id           String           @id @default(uuid()) @db.Uuid
-  enrollmentId String           @map("enrollment_id") @db.Uuid
-  sessionDate  DateTime         @map("session_date")
-  status       AttendanceStatus @default(PRESENT)
-  notes        String?
-  recordedAt   DateTime         @default(now()) @map("recorded_at")
-  enrollment   Enrollment       @relation(fields: [enrollmentId], references: [id])
-
-  @@unique([enrollmentId, sessionDate])
-  @@map("attendance_records")
 }
 
 model ProgressSnapshot {

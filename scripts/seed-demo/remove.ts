@@ -242,7 +242,6 @@ async function erase(tx: Prisma.TransactionClient): Promise<RemoveResult> {
   const ofDemoEnrollment = {
     enrollment: { OR: [{ studentId: { in: studentIds } }, { courseId: { in: courseIds } }] },
   };
-  await tx.attendanceRecord.deleteMany({ where: ofDemoEnrollment });
   await tx.progressSnapshot.deleteMany({ where: ofDemoEnrollment });
   await tx.enrollment.deleteMany({ where: ofDemoEnrollment.enrollment });
   await tx.courseModule.deleteMany({ where: { courseId: { in: courseIds } } });

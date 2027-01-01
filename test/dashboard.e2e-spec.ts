@@ -124,10 +124,6 @@ describe('Dashboards', () => {
     for (const [i, attended] of (marks.attendance ?? []).entries()) {
       await meeting(new Date(Date.UTC(2027, 0, 19 - i, 9)), trackId, user, attended);
     }
-    // The old course register is not read any more: this row changes nothing.
-    await ctx.prisma.attendanceRecord.create({
-      data: { enrollmentId: enrollment.id, sessionDate: new Date('2027-01-11'), status: 'ABSENT' },
-    });
     await ctx.prisma.progressSnapshot.createMany({
       data: (marks.scores ?? []).map((score, i) => ({
         enrollmentId: enrollment.id,

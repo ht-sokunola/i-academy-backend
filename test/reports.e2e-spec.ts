@@ -143,18 +143,11 @@ describe('Reports', () => {
       scores: [95, 85],
     });
     await learner(running, cloud, 'Bola', { attendance: [ABSENT, ABSENT], scores: [55, null] });
-    // None of these count: not marked, cancelled, not over yet, and a row in the old course
-    // register, which nothing reads any more.
+    // None of these count: not marked, cancelled, not over yet.
     const person = { id: ada.userId, email: ada.email };
     await meeting(new Date('2027-01-15T09:00:00Z'), person, null);
     await meeting(new Date('2027-01-15T12:00:00Z'), person, false, 'cancelled');
     await meeting(new Date('2027-01-25T09:00:00Z'), person, false);
-    const enrollment = await ctx.prisma.enrollment.findFirstOrThrow({
-      where: { studentId: ada.id },
-    });
-    await ctx.prisma.attendanceRecord.create({
-      data: { enrollmentId: enrollment.id, sessionDate: new Date('2027-01-19'), status: ABSENT },
-    });
 
     const apply = (
       n: number,
