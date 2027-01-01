@@ -18,6 +18,7 @@ import { ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
 import { ApplicationStatus, Role, StudentStatus, UserStatus } from '../../generated/prisma/enums';
 import { DistributionsService } from '../assessments/distributions.service';
+import { applicationsCloseAt } from '../cohorts/cohort-dates';
 import { NO_PASSWORD } from '../identity/password-hasher.service';
 import { UserAccountRepository } from '../identity/user-account.repository';
 import { ApplicationMailer } from './application-mailer.service';
@@ -305,7 +306,7 @@ export class ApplicationsService extends PrismaRepository {
     if (cohort.applicationStartAt && now < cohort.applicationStartAt) {
       throw closed('Applications for this cohort have not opened yet.');
     }
-    if (cohort.applicationEndAt && now > cohort.applicationEndAt) {
+    if (cohort.applicationEndAt && now >= applicationsCloseAt(cohort.applicationEndAt)) {
       throw closed('Applications for this cohort have closed.');
     }
     if (cohort.applicationFormId && cohort.applicationFormId !== input.applicationFormId) {

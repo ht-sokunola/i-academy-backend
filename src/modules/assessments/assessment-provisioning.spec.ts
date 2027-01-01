@@ -22,10 +22,10 @@ describe('when an entry test is open', () => {
     });
   });
 
-  it('follows the application window', () => {
+  it('follows the application window to the end of its last day', () => {
     expect(availabilityWindow(cohort, NOW)).toEqual({
       from: cohort.applicationStartAt,
-      until: cohort.applicationEndAt,
+      until: new Date('2027-02-11T00:00:00Z'),
     });
   });
 

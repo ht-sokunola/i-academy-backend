@@ -8,6 +8,7 @@ import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { ApplicationStatus, CohortStatus, Role, UserStatus } from '../../generated/prisma/enums';
+import { applicationsCloseAt } from '../cohorts/cohort-dates';
 import { AccountMailer } from '../identity/account-mailer.service';
 import { NO_PASSWORD } from '../identity/password-hasher.service';
 import { UserAccountRepository } from '../identity/user-account.repository';
@@ -85,7 +86,9 @@ export class ApplicantRegistrationService extends PrismaRepository {
       },
       orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
     });
-    const notClosed = cohorts.filter((c) => !c.applicationEndAt || now <= c.applicationEndAt);
+    const notClosed = cohorts.filter(
+      (c) => !c.applicationEndAt || now < applicationsCloseAt(c.applicationEndAt),
+    );
     const open = notClosed.find((c) => !c.applicationStartAt || now >= c.applicationStartAt);
     if (open) return open;
     throw DomainError.badRequest(

@@ -231,7 +231,7 @@ describe('Cohorts', () => {
       });
     });
 
-    it('closes applications once the deadline passes', async () => {
+    it('closes applications once the closing day is over', async () => {
       const id = (
         await create({
           acceptingApplications: true,
@@ -244,7 +244,10 @@ describe('Cohorts', () => {
       ).body.data.id as string;
 
       expect(await ctx.app.get(CohortsService).closeExpiredApplications()).toBe(0);
-      ctx.clock.set('2027-01-21T01:00:00+01:00');
+      // All of the closing day still counts.
+      ctx.clock.set('2027-01-21T23:59:00Z');
+      expect(await ctx.app.get(CohortsService).closeExpiredApplications()).toBe(0);
+      ctx.clock.set('2027-01-22T00:00:00Z');
       const manual = await api()
         .post('/api/v1/cohorts/close-expired-applications')
         .set(as(admin))

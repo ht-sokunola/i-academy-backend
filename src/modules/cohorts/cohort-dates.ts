@@ -22,6 +22,10 @@ export function startOfDay(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
+/** When applications stop: once the closing day is over, not as it starts. */
+export const applicationsCloseAt = (lastDay: Date): Date =>
+  new Date(startOfDay(lastDay).getTime() + DAY_MS);
+
 /**
  * The days a cohort runs. A draft holds none until it leaves draft. A completed cohort keeps the
  * days it has had, so one ended early gives the rest back.

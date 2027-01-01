@@ -1325,3 +1325,9 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
 
 - `GET /assessments/results` has one row for each distribution with a result; `/results/:distributionId` has
   one row for each person. A person counts once, with their best score, as in the distribution's own details.
+
+## 68. Applications stay open through the closing day
+
+- `applicationEndAt` names the last day to apply. Applications stop when that day is over (UTC, as every cohort
+  date is), not as it starts. `applicationsCloseAt` is the one place that says so, and the entry test must close
+  after it.

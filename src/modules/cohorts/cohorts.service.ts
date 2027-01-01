@@ -22,6 +22,7 @@ import {
   runSpan,
   sameSpan,
   startOfDay,
+  applicationsCloseAt,
 } from './cohort-dates';
 import type {
   CohortDto,
@@ -387,10 +388,13 @@ export class CohortsService extends PrismaRepository {
     };
   }
 
-  /** Stops applications for every cohort whose closing date has passed. */
+  /** Stops applications for every cohort whose closing day is over. */
   async closeExpiredApplications(): Promise<number> {
     const closed = await this.db.cohort.updateMany({
-      where: { acceptingApplications: true, applicationEndAt: { lte: this.clock.now() } },
+      where: {
+        acceptingApplications: true,
+        applicationEndAt: { lt: startOfDay(this.clock.now()) },
+      },
       data: { acceptingApplications: false },
     });
     if (closed.count) this.logger.log({ count: closed.count }, 'Closed applications past deadline');
@@ -435,7 +439,7 @@ export class CohortsService extends PrismaRepository {
       // Every form asks for a track, from the cohort's own: with none, nobody could submit it.
       throw DomainError.validation('tracks', 'Add a track before opening applications.');
     }
-    if (endAt && endAt <= this.clock.now()) {
+    if (endAt && applicationsCloseAt(endAt) <= this.clock.now()) {
       throw DomainError.validation(
         'applicationEndAt',
         'The closing date for applications has already passed.',
@@ -513,7 +517,7 @@ export class CohortsService extends PrismaRepository {
     if (until <= from) {
       throw DomainError.validation('entryTestEndAt', 'The entry test must close after it opens.');
     }
-    if (applicationsEnd && until <= applicationsEnd) {
+    if (applicationsEnd && until <= applicationsCloseAt(applicationsEnd)) {
       throw DomainError.validation(
         'entryTestEndAt',
         'The entry test must close after applications do, so the last applicants can sit it.',

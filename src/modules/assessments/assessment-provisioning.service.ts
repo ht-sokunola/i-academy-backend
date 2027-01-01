@@ -16,6 +16,7 @@ import {
   AssessmentTargetType,
   CohortStatus,
 } from '../../generated/prisma/enums';
+import { applicationsCloseAt } from '../cohorts/cohort-dates';
 import { AssessmentsService } from './assessments.service';
 import { APPLICATION_VARIANT, DistributionsService } from './distributions.service';
 
@@ -310,7 +311,10 @@ export function availabilityWindow(
     return { from: cohort.entryTestStartAt, until: cohort.entryTestEndAt };
   }
   const candidates: [Date | null, Date | null][] = [
-    [cohort.applicationStartAt, cohort.applicationEndAt],
+    [
+      cohort.applicationStartAt,
+      cohort.applicationEndAt && applicationsCloseAt(cohort.applicationEndAt),
+    ],
     [cohort.startDate, cohort.endDate],
   ];
   for (const [from, until] of candidates) {
