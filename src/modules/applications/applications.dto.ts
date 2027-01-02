@@ -194,7 +194,11 @@ export class CreateApplicationDto {
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
   @ApiProperty({ format: 'uuid' }) @IsUUID() applicationFormId!: string;
 
-  @ApiPropertyOptional({ type: Object, description: 'Extra short text values' })
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: 'Extra short text values',
+  })
   @IsOptional()
   @IsTextMap()
   metadata?: Record<string, string>;
@@ -211,7 +215,7 @@ export class UpdateApplicationDto {
   @ApiPropertyOptional() @IsOptional() @PlainText() @IsString() @MaxLength(255) firstName?: string;
   @ApiPropertyOptional() @IsOptional() @PlainText() @IsString() @MaxLength(255) lastName?: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @PlainText()
@@ -219,7 +223,11 @@ export class UpdateApplicationDto {
   @Length(6, 20)
   phone?: string | null;
 
-  @ApiPropertyOptional({ type: Object, description: 'Merged into what is stored' })
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: 'Merged into what is stored',
+  })
   @IsOptional()
   @IsTextMap()
   metadata?: Record<string, string>;
@@ -277,7 +285,11 @@ export class UploadFileDto {
   @MaxLength(MAX_BASE64_LENGTH + 200, { message: `The file is larger than ${MAX_FILE_LABEL}.` })
   base64Data!: string;
 
-  @ApiPropertyOptional({ type: Object, description: '`type` names the kind of document' })
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: '`type` names the kind of document',
+  })
   @IsOptional()
   @IsTextMap()
   metadata?: Record<string, string>;
@@ -339,6 +351,9 @@ export class SubmitOnboardingDto extends ApplicantProofDto {
 }
 
 export const REVIEW_DECISIONS = ['approved', 'rejected'] as const;
+/** Every state an onboarding document's review can be in. */
+export const REVIEW_STATUSES = ['pending', ...REVIEW_DECISIONS] as const;
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
 export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
 
 export class ReviewDocumentDto {
@@ -364,39 +379,21 @@ export class BulkReviewDocumentsDto extends ReviewDocumentDto {
   documentIds!: string[];
 }
 
+export class SkippedApplicationDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() reason!: string;
+}
+
 export class BulkStatusResultDto {
   @ApiProperty() updatedCount!: number;
-  @ApiProperty({ type: [Object], description: 'Applications left as they were, and why' })
-  skipped!: { id: string; reason: string }[];
+  @ApiProperty({
+    type: [SkippedApplicationDto],
+    description: 'Applications left as they were, and why',
+  })
+  skipped!: SkippedApplicationDto[];
 }
 
 export class UploadedFileDto {
   @ApiProperty({ description: 'Store this as the answer to the file field' })
   key!: string;
-}
-
-/** Shape notes for the docs; the service builds the value. */
-export class ApplicationDto {
-  @ApiProperty({ format: 'uuid' }) id!: string;
-  @ApiProperty({ enum: ApplicationStatus, enumName: 'ApplicationStatus' }) status!: string;
-  @ApiProperty() submittedAt!: string;
-  @ApiPropertyOptional() applicantEmail?: string;
-  @ApiPropertyOptional() firstName?: string;
-  @ApiPropertyOptional() lastName?: string;
-  @ApiPropertyOptional({ nullable: true }) phone?: string | null;
-  @ApiPropertyOptional({ type: Object, nullable: true }) metadata?: object | null;
-  @ApiPropertyOptional({ type: [Object], nullable: true }) responses?: unknown;
-  @ApiPropertyOptional({ nullable: true }) reviewedAt?: string | null;
-  @ApiPropertyOptional({ type: Object, nullable: true }) reviewer?: object | null;
-  @ApiPropertyOptional({ type: Object, nullable: true }) cohort?: object | null;
-  @ApiPropertyOptional({ type: Object, nullable: true }) track?: object | null;
-  @ApiPropertyOptional({ type: Object, nullable: true }) applicationForm?: object | null;
-  @ApiPropertyOptional({ type: [Object] }) notes?: object[];
-  @ApiPropertyOptional({ type: [Object] }) documents?: object[];
-  @ApiPropertyOptional({
-    type: Object,
-    description:
-      'The applicant’s latest entry test attempt: `state` is not_started, in_progress, submitted or expired, with `startedAt`, `submittedAt` and the `distributionId` it was made on. On one application, for its owner and admins.',
-  })
-  entryTest?: object;
 }

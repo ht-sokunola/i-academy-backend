@@ -9,6 +9,8 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
 import { AssessmentSessionStatus } from '../../generated/prisma/enums';
+import type { ResponseItemDto, ReviewStatus } from './applications.dto';
+import type { ApplicationDto, EntryTestProgressDto } from './applications.responses';
 
 export const applicationInclude = {
   cohort: {
@@ -37,18 +39,6 @@ export type ApplicationRow = Prisma.ApplicationGetPayload<{ include: typeof appl
  * reviewers' notes; `anonymous` holds only the id and sees where the application stands.
  */
 export type Viewer = 'staff' | 'applicant' | 'anonymous';
-
-/**
- * The applicant's latest attempt at the entry test: none yet, one still open, one handed in,
- * or one whose time ran out before it was handed in.
- */
-export interface EntryTestProgress {
-  state: 'not_started' | 'in_progress' | 'submitted' | 'expired';
-  startedAt: string | null;
-  submittedAt: string | null;
-  /** The distribution the attempt was made on: a test given since then is a new one. */
-  distributionId: string | null;
-}
 
 /** Keys of `metadata` that only this service writes. Callers cannot set or change them. */
 export const RESERVED_METADATA_KEYS = [
@@ -142,7 +132,11 @@ export class ApplicationStore extends PrismaRepository {
     return row;
   }
 
-  async present(row: ApplicationRow, viewer: Viewer, options: { list?: boolean } = {}) {
+  async present(
+    row: ApplicationRow,
+    viewer: Viewer,
+    options: { list?: boolean } = {},
+  ): Promise<ApplicationDto> {
     const summary = {
       id: row.id,
       status: row.status,
@@ -191,7 +185,7 @@ export class ApplicationStore extends PrismaRepository {
           : null,
         review: doc.reviewStatus
           ? {
-              status: doc.reviewStatus,
+              status: doc.reviewStatus as ReviewStatus,
               reviewedBy: staff ? doc.reviewedBy : null,
               reviewedAt: doc.reviewedAt?.toISOString() ?? null,
               rejectionReason: doc.rejectionReason,
@@ -206,7 +200,7 @@ export class ApplicationStore extends PrismaRepository {
       firstName: row.firstName,
       lastName: row.lastName,
       phone: row.phone,
-      metadata: row.metadata ?? null,
+      metadata: row.metadata as Record<string, unknown> | null,
       responses: await this.responsesWithLinks(row.responses),
       reviewedAt: row.reviewedAt?.toISOString() ?? null,
       reviewer: staff && row.reviewer ? { id: row.reviewer.id, email: row.reviewer.email } : null,
@@ -236,7 +230,7 @@ export class ApplicationStore extends PrismaRepository {
    * marked in the request that submits it, so `submitted` is true from that moment: the
    * applicant's page can say so without waiting for the application's status to move on.
    */
-  async entryTestOf(applicationId: string): Promise<EntryTestProgress> {
+  async entryTestOf(applicationId: string): Promise<EntryTestProgressDto> {
     const latest = await this.db.assessmentSession.findFirst({
       where: { assignment: { applicationId } },
       orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
@@ -263,10 +257,10 @@ export class ApplicationStore extends PrismaRepository {
    * becomes a short-lived link when read. Only files uploaded through the form are signed, so an
    * answer cannot be pointed at someone else's document.
    */
-  private async responsesWithLinks(responses: unknown): Promise<unknown> {
-    if (!Array.isArray(responses)) return responses ?? null;
+  private async responsesWithLinks(responses: unknown): Promise<ResponseItemDto[] | null> {
+    if (!Array.isArray(responses)) return (responses ?? null) as null;
     return Promise.all(
-      responses.map(async (item: unknown) => {
+      (responses as ResponseItemDto[]).map(async (item) => {
         if (!item || typeof item !== 'object') return item;
         const { fieldType, answer } = item as { fieldType?: unknown; answer?: unknown };
         if (fieldType !== 'file' || typeof answer !== 'string') return item;

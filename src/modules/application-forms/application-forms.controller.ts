@@ -11,6 +11,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiNullResponse, ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   ApplicationFormDto,
@@ -29,7 +30,7 @@ export class ApplicationFormsController {
 
   @Get()
   @ApiOperation({ summary: 'List application forms' })
-  @ApiOkResponse({ type: [ApplicationFormDto] })
+  @ApiPagedResponse(ApplicationFormDto)
   async list(@Query() query: ListApplicationFormsQueryDto) {
     const result = await this.forms.list(query);
     return paged(result.forms, result.pagination);
@@ -69,6 +70,7 @@ export class ApplicationFormsController {
   @ApiOperation({
     summary: 'Delete a form for good. Refused (409) while it is active or anything uses it.',
   })
+  @ApiNullResponse('Deleted')
   async remove(@Param('id', ParseId) id: string): Promise<null> {
     await this.forms.remove(id);
     return null;

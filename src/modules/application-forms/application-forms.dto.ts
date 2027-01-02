@@ -86,7 +86,10 @@ export class FieldOptionDto {
 /** Where the form builder loads a field's options from. Only admins ever see this back. */
 export class FieldApiConfigDto {
   @ApiProperty() @IsString() @MaxLength(2000) url!: string;
-  @ApiPropertyOptional({ type: Object }) @IsOptional() @IsObject() headers?: Record<string, string>;
+  @ApiPropertyOptional({ type: 'object', additionalProperties: { type: 'string' } })
+  @IsOptional()
+  @IsObject()
+  headers?: Record<string, string>;
   @ApiProperty() @IsString() @MaxLength(255) responsePath!: string;
 }
 
