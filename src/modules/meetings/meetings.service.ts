@@ -18,6 +18,16 @@ import { Prisma } from '../../generated/prisma/client';
 import { Role, StudentStatus } from '../../generated/prisma/enums';
 import { pagination } from '../../common/dto/pagination.dto';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
+import type { MeetingStatus } from './meetings.dto';
+import type {
+  AttendanceSessionDto,
+  MeetingDto,
+  MeetingProviderSettingsDto,
+  MeetingProvidersDto,
+  MyAttendanceDto,
+  ParticipantAttendanceDto,
+  SavedAttendanceSettingsDto,
+} from './meetings.responses';
 import type {
   AddParticipantDto,
   AttendanceOverviewQueryDto,
@@ -171,9 +181,9 @@ export class MeetingsService extends PrismaRepository {
   }
 
   /** The chosen provider and what is set up for each one. Secrets are never returned. */
-  async providerSettings() {
+  async providerSettings(): Promise<MeetingProviderSettingsDto> {
     const row = await this.db.meetingProviderSetting.findUnique({ where: { id: 1 } });
-    const configured = Object.fromEntries(
+    const states = Object.fromEntries(
       MEETING_PROVIDERS.map((name) => {
         const saved = this.open(row?.[COLUMN[name]] ?? null) as Record<string, string> | null;
         const shown = Object.fromEntries(
@@ -184,7 +194,7 @@ export class MeetingsService extends PrismaRepository {
     );
     return {
       provider: row?.provider ?? 'none',
-      providers: configured,
+      providers: states as unknown as MeetingProvidersDto,
       updated_at: row?.updatedAt.toISOString() ?? null,
     };
   }
@@ -314,14 +324,18 @@ export class MeetingsService extends PrismaRepository {
 
   // ── Presenting ─────────────────────────────────────────────────────────────
 
-  private statusOf(meeting: { status: string; startTime: Date; endTime: Date }): string {
+  private statusOf(meeting: { status: string; startTime: Date; endTime: Date }): MeetingStatus {
     if (meeting.status === 'cancelled') return 'cancelled';
     const now = this.clock.now();
     if (now < meeting.startTime) return 'scheduled';
     return now < meeting.endTime ? 'in_progress' : 'completed';
   }
 
-  private present(meeting: MeetingRow, user: AuthenticatedUser, withParticipants = true) {
+  private present(
+    meeting: MeetingRow,
+    user: AuthenticatedUser,
+    withParticipants = true,
+  ): MeetingDto {
     const runs = isAdmin(user) || meeting.organizerId === user.id;
     return {
       id: meeting.id,
@@ -923,7 +937,7 @@ export class MeetingsService extends PrismaRepository {
     const cohortName = new Map(cohorts.map((cohort) => [cohort.id, cohort.name]));
     const trackName = new Map(tracks.map((track) => [track.id, track.name]));
 
-    const sessions = rows.map((meeting) => {
+    const sessions = rows.map((meeting): AttendanceSessionDto => {
       const invited = invitedTo(meeting);
       const present = invited.filter((person) => person.attended).length;
       const unmarked = invited.filter((person) => person.attended === null).length;
@@ -1109,7 +1123,7 @@ export class MeetingsService extends PrismaRepository {
     };
   }
 
-  private async presentSettings(scopeKey: string) {
+  private async presentSettings(scopeKey: string): Promise<SavedAttendanceSettingsDto> {
     const isGlobal = scopeKey === GLOBAL;
     const row = await this.db.meetingAttendanceSetting.findUnique({ where: { scopeKey } });
     return {
@@ -1242,7 +1256,10 @@ function judge(
 }
 
 /** The viewer's own place at a meeting, if they have one. */
-function ownAttendance(meeting: { participants: ParticipantRow[] }, user: AuthenticatedUser) {
+function ownAttendance(
+  meeting: { participants: ParticipantRow[] },
+  user: AuthenticatedUser,
+): MyAttendanceDto | null {
   const email = user.email.toLowerCase();
   const mine = meeting.participants.find(
     (person) =>
@@ -1258,7 +1275,7 @@ function ownAttendance(meeting: { participants: ParticipantRow[] }, user: Authen
   };
 }
 
-function presentParticipant(person: Omit<ParticipantRow, 'meetingId'>) {
+function presentParticipant(person: Omit<ParticipantRow, 'meetingId'>): ParticipantAttendanceDto {
   const stayed =
     person.joinTime && person.leaveTime ? minutes(person.joinTime, person.leaveTime) : null;
   return {

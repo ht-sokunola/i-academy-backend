@@ -180,14 +180,14 @@ export class ListMeetingsQueryDto {
   @IsIn(['asc', 'desc'])
   order: SortOrder = 'asc';
 
-  @ApiPropertyOptional({ default: 0 })
+  @ApiPropertyOptional({ type: Number, default: 0 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
   skip = 0;
 
-  @ApiPropertyOptional({ default: 20, maximum: 100 })
+  @ApiPropertyOptional({ type: Number, default: 20, maximum: 100 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -233,6 +233,10 @@ export class MarkAttendanceQueryDto {
   @ApiPropertyOptional() @BlankToUndefined() @IsOptional() @IsDateString() left_at?: string;
 }
 
+/** What the times and a cancellation make of a meeting. */
+export const MEETING_STATUSES = ['scheduled', 'in_progress', 'completed', 'cancelled'] as const;
+export type MeetingStatus = (typeof MEETING_STATUSES)[number];
+export const ATTENDANCE_MARKS = ['unmarked', 'present', 'absent'] as const;
 export const ATTENDANCE_STATES = ['upcoming', 'in_progress', 'needs_entry', 'recorded'] as const;
 export const ATTENDANCE_PERIODS = ['today', 'week'] as const;
 
