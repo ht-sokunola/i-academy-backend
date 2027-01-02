@@ -129,7 +129,7 @@ function readAttendees(raw: unknown[] | undefined): { email: string; name: strin
     const record =
       typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : {};
     const email = (typeof item === 'string' ? item : record.email)?.toString().trim().toLowerCase();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 320) continue;
+    if (!email || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
     const name = typeof record.name === 'string' ? record.name.trim().slice(0, 200) : null;
     if (!seen.has(email)) seen.set(email, name || null);
   }
