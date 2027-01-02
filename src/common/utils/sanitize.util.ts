@@ -1,6 +1,6 @@
 const DANGEROUS = 'script|iframe|object|embed|link|style|svg|math|form';
 const DANGEROUS_TAG = new RegExp(`<\\s*(?:(/)\\s*)?(${DANGEROUS})\\b[^<>]*>`, 'gi');
-const DANGEROUS_START = new RegExp(`<(?=\\s*(?:/\\s*)?(?:${DANGEROUS})\\b)`, 'gi');
+const DANGEROUS_NAME = new RegExp(`(?:${DANGEROUS})\\b`, 'iy');
 const MAX_PASSES = 5;
 
 /** Removes dangerous elements with their content; one that is never closed loses only its tag. */
@@ -30,6 +30,25 @@ function dropDangerous(value: string): string {
   return kept + value.slice(from);
 }
 
+/** Removes tags, again while removing one completes another. */
+function dropTags(value: string): string {
+  let text = value;
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const before = text;
+    text = text.replace(/<[^<>]+>/g, '');
+    if (text === before) break;
+  }
+  return text;
+}
+
+/** Removes every bracket in front of a dangerous name, for tags that were never finished. */
+function dropUnfinished(value: string): string {
+  return value.replace(/<[<\s/]*/g, (run: string, offset: number) => {
+    DANGEROUS_NAME.lastIndex = offset + run.length;
+    return DANGEROUS_NAME.test(value) ? run.replace(/[</]/g, '') : run;
+  });
+}
+
 /**
  * Removes markup from free text before it is stored, as the portal has always done: dangerous
  * elements go with their content, other tags are dropped and their text kept. Output is still
@@ -43,13 +62,10 @@ export function stripHtml(value: string): string {
   let text = value;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const before = text;
-    text = dropDangerous(text)
-      .replace(/<[^<>]+>/g, '')
-      .replace(/&#x?[0-9a-f]+;?/gi, '');
+    text = dropTags(dropDangerous(text)).replace(/&#x?[0-9a-f]+;?/gi, '');
     if (text === before) break;
   }
-  return text
-    .replace(DANGEROUS_START, '')
+  return dropUnfinished(text)
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
