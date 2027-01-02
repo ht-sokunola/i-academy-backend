@@ -10,8 +10,8 @@ export const READ_JOB_OPTIONS = {
 } as const;
 
 /**
- * What may be sent to the reader. Every provider takes PDFs, PNG, JPEG and WebP; none of them
- * is sent an Office file or a GIF.
+ * What may be sent to the OCR service, which reads PDFs and images. An Office file or a GIF is
+ * left to a person.
  */
 export const READABLE_TYPES: Record<string, string> = {
   'application/pdf': 'pdf',
@@ -22,8 +22,7 @@ export const READABLE_TYPES: Record<string, string> = {
 export type ReadableType = 'application/pdf' | 'image/png' | 'image/jpeg' | 'image/webp';
 
 /**
- * The largest file sent to the reader: the upload limit (5 MB). As base64 that is under 7 MB,
- * inside every provider's limit for one inline image or PDF.
+ * The largest file sent to the reader: the upload limit (5 MB).
  */
 export const MAX_READ_BYTES = 5 * 1024 * 1024;
 

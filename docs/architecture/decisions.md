@@ -445,6 +445,9 @@ with a mocked `fetch` against the request and reply shapes in the providers' doc
 
 ## 23. Documents are read by the configured AI provider, behind one interface
 
+**The choice of reader is replaced by decision 72**: the OCR service reads every document and the
+AI provider none. The rules, the queue and the storage described here still hold.
+
 Uploaded documents (identity documents, certificates, signed onboarding forms) used to go to an
 outside OCR and verification service. Reading and checking them is now the `documents` module,
 served at `/verification`.
@@ -1346,3 +1349,15 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
 
 - `entryTest.distributionId` on an application names the test the last attempt was made on. An
   applicant whose time ran out can take a test given to them since.
+
+## 72. The OCR service reads every document, the AI provider none
+
+- The owner's decision, settling decision 23. `OcrDocumentReader` is the only real reader; the
+  Google, Claude and OpenAI readers are deleted, so no setting can send a document to them.
+- The service classifies the file first. An identity document then goes to `ID_VERIFICATION`;
+  anything else to `FORM_DATA_EXTRACTION` for its printed details, and a form that must be signed
+  to `SIGNING` as well. The person's name and the file's own name are not sent.
+- The identity check gives no score, so the classifier's confidence is used. A passport whose
+  machine-readable lines do not add up is capped at 0.5, which sends it to a person.
+- `OCR_API_URL` must be https in staging and production. Uploads are read automatically once it
+  is set (`DOCUMENT_VERIFICATION_AUTO=false` turns that off). Without it a person checks each one.

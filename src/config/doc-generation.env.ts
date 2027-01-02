@@ -20,6 +20,7 @@ export function applyDocGenerationEnv(): void {
     EMAIL_TRANSPORT: 'log',
     STORAGE_DRIVER: 'memory',
     AI_PROVIDER: 'fake',
+    DOCUMENT_READER: 'fake',
   };
   for (const [key, value] of Object.entries(placeholders)) {
     if (!process.env[key]) process.env[key] = value;

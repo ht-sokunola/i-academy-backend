@@ -26,4 +26,5 @@ Object.assign(process.env, {
   EMAIL_TRANSPORT: 'memory',
   STORAGE_DRIVER: 'memory',
   AI_PROVIDER: 'fake',
+  DOCUMENT_READER: 'fake',
 });

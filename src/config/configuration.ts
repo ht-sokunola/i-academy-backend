@@ -148,11 +148,17 @@ export const assessmentConfig = registerAs('assessment', () => ({
 }));
 
 export const documentsConfig = registerAs('documents', () => ({
+  /** `fake` reads nothing and needs no service; production refuses it. */
+  reader: process.env.DOCUMENT_READER as 'ocr' | 'fake',
+  ocr: { url: process.env.OCR_API_URL ?? '', apiKey: process.env.OCR_API_KEY ?? '' },
   /**
    * Read every application document the portal marks for a check (at upload and on "Run
-   * document verification") without an admin submitting each one.
+   * document verification") without an admin submitting each one. On by default once the OCR
+   * service is set up.
    */
-  autoVerify: process.env.DOCUMENT_VERIFICATION_AUTO === 'true',
+  autoVerify: process.env.DOCUMENT_VERIFICATION_AUTO
+    ? process.env.DOCUMENT_VERIFICATION_AUTO === 'true'
+    : Boolean(process.env.OCR_API_URL),
 }));
 
 export const notificationsConfig = registerAs('notifications', () => ({

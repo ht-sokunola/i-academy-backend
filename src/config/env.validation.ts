@@ -174,9 +174,23 @@ export const envValidationSchema = Joi.object({
     otherwise: Joi.optional().allow(''),
   }),
   AZURE_OPENAI_API_VERSION: Joi.string().default('2024-10-21'),
-  // Documents are read by the same provider. Off: only documents an admin submits are read.
-  // On: the worker also reads every application document marked for a check.
-  DOCUMENT_VERIFICATION_AUTO: Joi.boolean().default(false),
+  // The OCR service reads uploaded documents. Without an address a person checks each one.
+  DOCUMENT_READER: Joi.string()
+    .valid('ocr', 'fake')
+    .default('ocr')
+    .when('NODE_ENV', { is: DEPLOYED, then: only('ocr') }),
+  // Identity documents travel to this address, so a deployed server only accepts https.
+  OCR_API_URL: Joi.string()
+    .uri({ scheme: ['https', 'http'] })
+    .allow('')
+    .when('NODE_ENV', { is: DEPLOYED, then: Joi.string().uri({ scheme: 'https' }).allow('') }),
+  OCR_API_KEY: Joi.string()
+    .allow('')
+    .when('OCR_API_URL', {
+      is: Joi.string().min(1).required(),
+      then: Joi.string().min(1).required(),
+    }),
+  DOCUMENT_VERIFICATION_AUTO: Joi.boolean().empty(''),
 
   // The entry test made automatically for each track of a cohort that becomes active.
   ASSESSMENT_NOTICES_ENABLED: Joi.boolean().default(true),
