@@ -63,9 +63,14 @@ function startsWith(buffer: Buffer, bytes: number[]): boolean {
   return buffer.length >= bytes.length && bytes.every((byte, i) => buffer[i] === byte);
 }
 
+/** A lookup by a caller's text: `constructor` and the like are not entries. */
+function ownValue<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 /** Do the first bytes match the declared type? Types without a known signature pass. */
 export function contentMatchesType(buffer: Buffer, contentType: string): boolean {
-  const check = SIGNATURES[contentType.toLowerCase()];
+  const check = ownValue(SIGNATURES, contentType.toLowerCase());
   return check ? check(buffer) : true;
 }
 
@@ -79,7 +84,7 @@ export function decodeUpload(
   allowedLabel: string,
 ): { buffer: Buffer; contentType: string; extension: string } {
   const contentType = input.contentType.trim().toLowerCase();
-  const extension = allowed[contentType];
+  const extension = ownValue(allowed, contentType);
   if (!extension) throw DomainError.validation('contentType', allowedLabel);
   // Browsers' FileReader yields a data URL; accept it with or without the prefix.
   const base64 = input.base64Data.replace(/^data:[^;,]*;base64,/, '');
