@@ -1388,3 +1388,9 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
 
 - Nothing read or wrote `email_templates` and `email_messages` once the old API was removed, and
   there is no live data, so both tables and their two enum types are dropped.
+
+## 76. A certificate carries a QR code
+
+- It opens the public verify address already printed beside it, and is drawn as shapes, so it
+  stays sharp in print. pdfkit cannot make one, so `qrcode-generator` works out the squares: MIT,
+  no packages of its own, pinned.

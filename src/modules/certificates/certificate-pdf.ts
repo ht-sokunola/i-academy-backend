@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import PDFDocument from 'pdfkit';
+import qrcode from 'qrcode-generator';
 import { formatCertificateCode } from './certificate-codes';
 
 /** Everything printed on a certificate. */
@@ -20,6 +21,8 @@ export const ACADEMY_NAME = 'Heirs Tech Academy';
 const RED = '#D40000';
 const INK = '#1A1A1A';
 const MUTED = '#5F5F5F';
+/** The side of the printed QR code, in points: 25 mm, comfortable for a phone at arm's length. */
+export const QR_SIZE = 72;
 /** A line that is too wide is set smaller, but never smaller than this. */
 export const MIN_FONT_SIZE = 10;
 
@@ -141,6 +144,30 @@ export const printedDate = (date: Date) =>
     timeZone: 'UTC',
   }).format(date);
 
+/**
+ * A QR code that opens the verify page, drawn as shapes so it stays sharp at any print size.
+ * Level M still reads with about a seventh of it damaged. Each run of dark squares is one
+ * rectangle, and all of them one fill, so no hairlines show between squares.
+ */
+function drawQrCode(doc: PDFKit.PDFDocument, address: string, x: number, y: number): void {
+  const code = qrcode(0, 'M');
+  code.addData(address);
+  code.make();
+  const count = code.getModuleCount();
+  const square = QR_SIZE / count;
+  for (let row = 0; row < count; row += 1) {
+    for (let start = 0; start < count; start += 1) {
+      if (!code.isDark(row, start)) continue;
+      let end = start + 1;
+      while (end < count && code.isDark(row, end)) end += 1;
+      doc.rect(x + start * square, y + row * square, (end - start) * square, square);
+      start = end;
+    }
+  }
+  doc.fill(INK);
+  doc.link(x, y, QR_SIZE, QR_SIZE, address);
+}
+
 /** For tests: an uncompressed file, or a different folder to look for the typeface in. */
 export interface RenderOptions {
   compress?: boolean;
@@ -246,13 +273,16 @@ export function renderCertificatePdf(
   line(`as a member of ${certificate.cohortName}`, 374, face.regular, 16, INK);
   line(`Issued on ${printedDate(certificate.issuedAt)}`, 416, face.regular, 14, MUTED);
 
-  // Foot: the serial on the left, how to check it on the right.
+  // Foot: the serial on the left, how to check it on the right, ending in the QR code.
   const footY = height - 108;
   const left = { ...SHAPING, lineBreak: false } as const;
   doc.fillColor(MUTED).text(set(face.regular, 8, 'CERTIFICATE NUMBER'), 70, footY, left);
   doc.fillColor(INK).text(set(face.bold, 11, certificate.serial), 70, footY + 12, left);
   const right = { ...SHAPING, width: 380, align: 'right', lineBreak: false } as const;
-  const rightX = width - 70 - right.width;
+  const qrX = width - 70 - QR_SIZE;
+  drawQrCode(doc, certificate.verifyUrl, qrX, footY - 22);
+  // The gap is the clear margin a scanner needs: at least four of the code's squares.
+  const rightX = qrX - 14 - right.width;
   doc.fillColor(MUTED).text(set(face.regular, 8, 'VERIFY THIS CERTIFICATE'), rightX, footY, right);
   doc.fillColor(INK).text(set(face.bold, 10, certificate.verifyUrl), rightX, footY + 12, {
     ...right,
