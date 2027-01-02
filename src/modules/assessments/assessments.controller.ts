@@ -9,7 +9,13 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiAcceptedResponse,
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { OptionalUser } from '../../common/decorators/optional-user.decorator';
@@ -17,6 +23,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { Roles, STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiNullResponse, ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   GenerateAssessmentDto,
@@ -27,6 +34,17 @@ import {
 } from './assessments.dto';
 import { AssessmentResultsService } from './assessment-results.service';
 import { AssessmentsService } from './assessments.service';
+import {
+  AssessmentDto,
+  AssessmentListDto,
+  AssessmentScoreDto,
+  AssessmentScoreListDto,
+  AssessmentTaskDto,
+  DistributionResultDto,
+  DistributionResultsExtrasDto,
+  GenerationQueuedDto,
+  PersonResultDto,
+} from './assessments.responses';
 
 /** Each generation is a paid call to the question writer; nobody needs more than a few a minute. */
 const GENERATING = { default: { limit: 10, ttl: 60_000 } };
@@ -44,7 +62,11 @@ export class AssessmentsController {
 
   @Get()
   @ApiOperation({ summary: 'List assessments (without their questions)' })
-  list(@Query() query: ListAssessmentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: AssessmentListDto })
+  list(
+    @Query() query: ListAssessmentsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<AssessmentListDto> {
     return this.assessments.list(query, user);
   }
 
@@ -52,7 +74,11 @@ export class AssessmentsController {
   @Post('generate')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Ask for a new assessment; poll the task until it is ready' })
-  generate(@Body() dto: GenerateAssessmentDto, @CurrentUser() user: AuthenticatedUser) {
+  @ApiAcceptedResponse({ type: GenerationQueuedDto })
+  generate(
+    @Body() dto: GenerateAssessmentDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<GenerationQueuedDto> {
     return this.assessments.generate(dto, user);
   }
 
@@ -60,25 +86,35 @@ export class AssessmentsController {
   @Post(':id/retry')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Write the questions again after a generation failed' })
-  retry(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+  @ApiAcceptedResponse({ type: GenerationQueuedDto })
+  retry(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<GenerationQueuedDto> {
     return this.assessments.retry(id, user);
   }
 
   @Public()
   @Get('task/:taskId')
   @ApiOperation({ summary: 'Progress of a generation, publication or marking task' })
-  task(@Param('taskId', ParseId) taskId: string) {
+  @ApiOkResponse({ type: AssessmentTaskDto })
+  task(@Param('taskId', ParseId) taskId: string): Promise<AssessmentTaskDto> {
     return this.assessments.task(taskId);
   }
 
   @Get('scores/all')
   @ApiOperation({ summary: 'Every score, with the average and pass rate of the filtered set' })
-  allScores(@Query() query: ListScoresQueryDto, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: AssessmentScoreListDto })
+  allScores(
+    @Query() query: ListScoresQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<AssessmentScoreListDto> {
     return this.assessments.allScores(query, user);
   }
 
   @Get('results')
   @ApiOperation({ summary: 'How each distribution of each assessment went, once it has a result' })
+  @ApiPagedResponse(DistributionResultDto, DistributionResultsExtrasDto)
   async listResults(@Query() query: ListResultsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const { results, pagination, summary } = await this.results.list(query, user);
     return paged(results, pagination, { summary });
@@ -86,6 +122,7 @@ export class AssessmentsController {
 
   @Get('results/:distributionId')
   @ApiOperation({ summary: 'Each person’s result on one distribution' })
+  @ApiPagedResponse(PersonResultDto)
   async listPeople(
     @Param('distributionId', ParseId) distributionId: string,
     @Query() query: ListPersonResultsQueryDto,
@@ -97,20 +134,22 @@ export class AssessmentsController {
 
   @Get('score/:assessmentId')
   @ApiOperation({ summary: 'The latest score recorded for an assessment' })
+  @ApiOkResponse({ type: AssessmentScoreDto })
   latestScore(
     @Param('assessmentId', ParseId) assessmentId: string,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<AssessmentScoreDto> {
     return this.assessments.latestScore(assessmentId, user);
   }
 
   @Get(':id/scores')
   @ApiOperation({ summary: 'The scores recorded for an assessment' })
+  @ApiOkResponse({ type: AssessmentScoreListDto })
   scores(
     @Param('id', ParseId) id: string,
     @Query() query: ListScoresQueryDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<AssessmentScoreListDto> {
     return this.assessments.scoresFor(id, query, user);
   }
 
@@ -119,7 +158,11 @@ export class AssessmentsController {
   @ApiOperation({
     summary: 'One assessment. Staff get the questions and answers; anyone else the outline only.',
   })
-  get(@Param('id', ParseId) id: string, @OptionalUser() user: AuthenticatedUser | null) {
+  @ApiOkResponse({ type: AssessmentDto })
+  get(
+    @Param('id', ParseId) id: string,
+    @OptionalUser() user: AuthenticatedUser | null,
+  ): Promise<AssessmentDto> {
     return this.assessments.get(id, user);
   }
 
@@ -128,6 +171,7 @@ export class AssessmentsController {
     summary:
       'Delete an assessment for good. Refused (409) while it is being written or open, or once taken.',
   })
+  @ApiNullResponse('Deleted')
   async remove(
     @Param('id', ParseId) id: string,
     @CurrentUser() user: AuthenticatedUser,

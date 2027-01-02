@@ -321,7 +321,7 @@ export class AssessmentsService extends PrismaRepository {
       task_id: task.id,
       kind: task.kind,
       status: task.status,
-      result: task.result ?? null,
+      result: task.result as Record<string, unknown> | null,
       error: task.error,
       error_details: null,
     };
