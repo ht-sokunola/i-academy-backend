@@ -247,6 +247,24 @@ describe('Meetings', () => {
       expect(live.body.data.status).toBe('in_progress');
     });
 
+    it('starts one now, and lists it with its cohort’s meetings', async () => {
+      await choose({ provider: 'zoom', zoom }).expect(200);
+      const now = body({
+        start_time: '2027-01-20T11:00:00.000Z',
+        end_time: '2027-01-20T12:00:00.000Z',
+      });
+      const started = await api()
+        .post('/api/v1/meetings/adhoc')
+        .set(as(admin))
+        .send(now)
+        .expect(201);
+      const listed = await api()
+        .get(`/api/v1/meetings/cohort/${cohortId}`)
+        .set(as(admin))
+        .expect(200);
+      expect(listed.body.data.meetings).toMatchObject([{ id: started.body.data.id }]);
+    });
+
     it('cancels on the provider, once, and only for its organiser or an admin', async () => {
       await choose({ provider: 'zoom', zoom }).expect(200);
       const meeting = await create(admin);
@@ -286,6 +304,12 @@ describe('Meetings', () => {
       const people = await api().get(`${base}/participants`).set(as(admin)).expect(200);
       expect(people.body.data).toHaveLength(3);
       await api().delete(`${base}/participants/${admin.email}`).set(as(admin)).expect(400);
+      await api().post(`${base}/participants`).set(as(admin)).send({ email: 'guest@example.com' });
+      const without = await api()
+        .delete(`${base}/participants/guest@example.com`)
+        .set(as(admin))
+        .expect(200);
+      expect(without.body.data.participant_count).toBe(3);
 
       const mark = (email: string, query: string) =>
         api()
