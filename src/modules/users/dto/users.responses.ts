@@ -34,3 +34,7 @@ export class RoleOptionDto {
   @ApiProperty({ enum: Role, enumName: 'Role' }) role!: Role;
   @ApiProperty({ example: 'super_admin' }) key!: string;
 }
+
+export class UserListExtrasDto {
+  @ApiProperty({ type: UserCountsDto }) counts!: UserCountsDto;
+}

@@ -22,6 +22,8 @@ import { Public } from '../../common/decorators/public.decorator';
 import { ADMIN_ROLES, Authenticated, Roles } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiPagedResponse } from '../../common/openapi/responses';
+import { ApiNullResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { Role } from '../../generated/prisma/enums';
 import { MessageDto } from '../auth/dto/auth.responses';
@@ -34,7 +36,7 @@ import {
   UpdateUserDto,
   UploadAvatarDto,
 } from './dto/users.dto';
-import { RoleOptionDto, UserDto } from './dto/users.responses';
+import { RoleOptionDto, UserDto, UserListExtrasDto } from './dto/users.responses';
 import { UsersService } from './users.service';
 
 @ApiTags('users')
@@ -54,7 +56,7 @@ export class UsersController {
   @Roles(...ADMIN_ROLES)
   @Get()
   @ApiOperation({ summary: 'List users, with counts per status' })
-  @ApiOkResponse({ type: [UserDto] })
+  @ApiPagedResponse(UserDto, UserListExtrasDto)
   async list(@Query() query: ListUsersQueryDto) {
     const result = await this.users.list(query);
     return paged(result.users, result.pagination, { counts: result.counts });
@@ -182,6 +184,7 @@ export class UsersController {
     summary:
       'Delete an account for good (super admin). Refused (409) while it is active or has history.',
   })
+  @ApiNullResponse('Deleted')
   async erase(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', ParseId) id: string,
