@@ -56,6 +56,8 @@ describe('Users', () => {
       }
       await api().get('/api/v1/users').expect(401);
       await api().get('/api/v1/users').set(auth(admin.token)).expect(200);
+      const one = await api().get(`/api/v1/users/${admin.id}`).set(auth(admin.token)).expect(200);
+      expect(one.body.data).toMatchObject({ id: admin.id, email: admin.email });
     });
 
     it('lets an admin add a trainer, who is emailed a link to choose a password', async () => {

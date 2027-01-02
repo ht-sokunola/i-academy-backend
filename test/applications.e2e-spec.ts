@@ -1225,6 +1225,47 @@ describe('Applications', () => {
       await resubmit().expect(409);
     });
 
+    it('goes back to waiting when the last rejection is undone but a document is still missing', async () => {
+      const email = 'ada@example.com';
+      const application = await accepted(email);
+      const uploaded = await upload(application.id, email, {
+        metadata: { type: REQUIRED[0] },
+      }).expect(200);
+      const [{ id: documentId }] = uploaded.body.data.documents as { id: string }[];
+      const review = (body: Record<string, unknown>) =>
+        api()
+          .patch(url(application.id, `/documents/${documentId}/review`))
+          .set(as(admin))
+          .send(body)
+          .expect(200);
+      const reject = () => review({ status: 'rejected', rejectionReason: 'Unreadable' });
+      const student = () => ctx.prisma.student.findFirstOrThrow();
+      const emails = () => ctx.prisma.emailOutbox.count({ where: { toEmail: email } });
+
+      // Before the onboarding form is handed in, and after.
+      await reject();
+      expect((await student()).status).toBe('ONBOARDING_REJECTED');
+      let sent = await emails();
+      await review({ status: 'approved' });
+      expect((await student()).status).toBe('ONBOARDING');
+      expect(await emails()).toBe(sent);
+
+      await api()
+        .post(url(application.id, '/onboarding'))
+        .send({ applicantEmail: email, emergencyContacts: contacts })
+        .expect(200);
+      await reject();
+      expect((await student()).status).toBe('ONBOARDING_REJECTED');
+      sent = await emails();
+      await review({ status: 'approved' });
+      expect((await student()).status).toBe('ONBOARDING_SUBMITTED');
+      expect(await emails()).toBe(sent);
+
+      // What is missing can still come in, and then the student is verified, not enrolled.
+      await helpWithDocuments(application.id);
+      expect((await student()).status).toBe('ONBOARDING_ACCEPTED');
+    });
+
     it('is closed until the offer is accepted', async () => {
       const application = await offered();
       await upload(application.id, 'ada@example.com').expect(409);

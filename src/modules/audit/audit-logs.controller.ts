@@ -1,5 +1,11 @@
 import { Controller, Get, Query, Res } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsDate,
@@ -18,12 +24,14 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { PageQueryDto, pagination } from '../../common/dto/pagination.dto';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
+import { ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { PlainText, Trim } from '../../common/transformers';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
 import { Role } from '../../generated/prisma/enums';
 import { auditRead } from './audit.middleware';
+import { AuditLogDto, AuditLogExportDto, AuditLogListExtrasDto } from './audit-logs.responses';
 
 export class ListAuditLogsQueryDto extends PageQueryDto {
   override limit = 50;
@@ -150,6 +158,7 @@ export class AuditLogsController {
     summary:
       'List request audit entries, newest first, with outcome counts. Admins get a narrower view than the super admin, without IP addresses or user agents.',
   })
+  @ApiPagedResponse(AuditLogDto, AuditLogListExtrasDto)
   async list(@Query() query: ListAuditLogsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const { base, where } = await this.filters(query, user);
     const count = (statusCode: Prisma.IntNullableFilter) =>
@@ -177,11 +186,12 @@ export class AuditLogsController {
     summary:
       'Every entry matching the list’s filters (paging ignored), newest first, up to the export limit. The same view as the list: admins get the narrower one. Each export is itself recorded in the audit log.',
   })
+  @ApiOkResponse({ type: AuditLogExportDto })
   async export(
     @Query() query: ListAuditLogsQueryDto,
     @CurrentUser() user: AuthenticatedUser,
     @Res({ passthrough: true }) res: Response,
-  ) {
+  ): Promise<AuditLogExportDto> {
     const { where } = await this.filters(query, user);
     const [logs, total] = await Promise.all([
       this.prisma.auditLog.findMany({

@@ -28,6 +28,7 @@ import {
 } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { auditRead } from '../audit/audit.middleware';
 import { StudentRecordsService } from './student-records.service';
@@ -50,6 +51,17 @@ import {
   UploadStudentDocumentDto,
 } from './students.dto';
 import { StudentsService } from './students.service';
+import {
+  AtRiskListExtrasDto,
+  AtRiskStudentDto,
+  AttendanceRecordDto,
+  DocumentVerificationDto,
+  ProgressRecordDto,
+  StudentDto,
+  StudentEnrollmentDto,
+  StudentListExtrasDto,
+  StudentSummaryDto,
+} from './students.responses';
 
 /**
  * `:id` is a student id or the student's user id. Beyond the role on each route, the service
@@ -70,6 +82,7 @@ export class StudentsController {
   @ApiOperation({
     summary: 'List students, with a count per status. Trainers and tutors see their tracks only.',
   })
+  @ApiPagedResponse(StudentSummaryDto, StudentListExtrasDto)
   async list(@Query() query: ListStudentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const result = await this.students.list(query, user);
     return paged(result.students, result.pagination, {
@@ -86,6 +99,7 @@ export class StudentsController {
     summary:
       'Enrolled students below the attendance minimum or failing or missing their assessments, each with the reasons and figures. Trainers and tutors see their tracks only. Nothing is stored.',
   })
+  @ApiPagedResponse(AtRiskStudentDto, AtRiskListExtrasDto)
   async atRisk(@Query() query: ListAtRiskStudentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const result = await this.students.atRisk(query, user);
     return paged(result.students, result.pagination, {
@@ -125,8 +139,8 @@ export class StudentsController {
 
   @Post()
   @ApiOperation({ summary: 'Make an existing user a student' })
-  @ApiCreatedResponse({ description: 'The student' })
-  create(@Body() dto: CreateStudentDto) {
+  @ApiCreatedResponse({ type: StudentDto })
+  create(@Body() dto: CreateStudentDto): Promise<StudentDto> {
     return this.students.create(dto);
   }
 
@@ -141,7 +155,11 @@ export class StudentsController {
   @Authenticated()
   @Get(':id')
   @ApiOperation({ summary: 'One student: for admins, their teachers and the student' })
-  get(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: StudentDto })
+  get(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<StudentDto> {
     return this.students.get(id, user);
   }
 
@@ -150,24 +168,33 @@ export class StudentsController {
   @ApiOperation({
     summary: 'Change a student. A student may change their own emergency contacts only.',
   })
+  @ApiOkResponse({ type: StudentDto })
   update(
     @Param('id', ParseId) id: string,
     @Body() dto: UpdateStudentDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<StudentDto> {
     return this.students.update(id, dto, user);
   }
 
   @Authenticated()
   @Get(':id/enrollments')
   @ApiOperation({ summary: 'The courses a student is enrolled in, with their progress' })
-  enrollments(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: [StudentEnrollmentDto] })
+  enrollments(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<StudentEnrollmentDto[]> {
     return this.students.enrollments(id, user);
   }
 
   @Get(':id/documents/verification')
   @ApiOperation({ summary: 'How the checks on a student’s onboarding documents went' })
-  verification(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: DocumentVerificationDto })
+  verification(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<DocumentVerificationDto> {
     return this.students.documentVerification(id, user);
   }
 
@@ -186,22 +213,24 @@ export class StudentsController {
   @Post(':id/documents')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Add a document to a student’s file (an admin or the student)' })
+  @ApiOkResponse({ type: StudentDto })
   uploadDocument(
     @Param('id', ParseId) id: string,
     @Body() dto: UploadStudentDocumentDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<StudentDto> {
     return this.students.uploadDocument(id, dto, user);
   }
 
   @Authenticated()
   @Delete(':id/documents/:documentId')
   @ApiOperation({ summary: 'Remove a document from a student’s file (an admin or the student)' })
+  @ApiOkResponse({ type: StudentDto })
   deleteDocument(
     @Param('id', ParseId) id: string,
     @Param('documentId', ParseId) documentId: string,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<StudentDto> {
     return this.students.deleteDocument(id, documentId, user);
   }
 
@@ -211,6 +240,7 @@ export class StudentsController {
     summary:
       'A student’s attendance: the ended meetings they were invited to and have been marked for',
   })
+  @ApiPagedResponse(AttendanceRecordDto)
   async attendance(
     @Param('id', ParseId) id: string,
     @Query() query: ListAttendanceQueryDto,
@@ -223,6 +253,7 @@ export class StudentsController {
   @Authenticated()
   @Get(':id/progress')
   @ApiOperation({ summary: 'A student’s progress milestones' })
+  @ApiPagedResponse(ProgressRecordDto)
   async progress(
     @Param('id', ParseId) id: string,
     @Query() query: ListProgressQueryDto,
@@ -235,23 +266,25 @@ export class StudentsController {
   @Roles(...STAFF_ROLES)
   @Post(':id/progress')
   @ApiOperation({ summary: 'Record a progress milestone' })
+  @ApiCreatedResponse({ type: ProgressRecordDto })
   createProgress(
     @Param('id', ParseId) id: string,
     @Body() dto: CreateProgressDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ProgressRecordDto> {
     return this.records.createProgress(id, dto, user);
   }
 
   @Roles(...STAFF_ROLES)
   @Patch(':id/progress/:progressId')
   @ApiOperation({ summary: 'Correct a progress milestone' })
+  @ApiOkResponse({ type: ProgressRecordDto })
   updateProgress(
     @Param('id', ParseId) id: string,
     @Param('progressId', ParseId) progressId: string,
     @Body() dto: UpdateProgressDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ProgressRecordDto> {
     return this.records.updateProgress(id, progressId, dto, user);
   }
 

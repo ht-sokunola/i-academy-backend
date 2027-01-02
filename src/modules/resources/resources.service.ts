@@ -25,6 +25,7 @@ import {
   type UpdateResourceDto,
   type UploadResourceFileDto,
 } from './resources.dto';
+import type { ResourceDto } from './resources.responses';
 
 const resourceInclude = {
   track: { select: { id: true, name: true } },
@@ -278,7 +279,7 @@ export class ResourcesService extends PrismaRepository {
     }
   }
 
-  private async present(resource: ResourceRow) {
+  private async present(resource: ResourceRow): Promise<ResourceDto> {
     const key = this.fileKey(resource.url);
     const thumbnailKey = resource.thumbnail ? this.fileKey(resource.thumbnail) : null;
     const profile = resource.createdBy.profile;
@@ -296,7 +297,7 @@ export class ResourcesService extends PrismaRepository {
       thumbnail: thumbnailKey
         ? await this.storage.signedUrl(thumbnailKey, RESOURCE_URL_TTL_SECONDS)
         : resource.thumbnail,
-      metadata: resource.metadata ?? null,
+      metadata: resource.metadata as Record<string, unknown> | null,
       track: resource.track,
       createdBy: {
         id: resource.createdBy.id,

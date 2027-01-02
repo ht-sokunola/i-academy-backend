@@ -29,6 +29,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { auditRead } from '../audit/audit.middleware';
 import { ApplicantFlowService, type Proof } from './applicant-flow.service';
@@ -36,7 +37,6 @@ import {
   AcceptAdmissionDto,
   ApplicantProofDto,
   ApplicantUploadDto,
-  ApplicationDto,
   ApplicationExportDto,
   ApplicationNoteDto,
   BulkReviewDocumentsDto,
@@ -54,6 +54,7 @@ import {
   UploadFileDto,
 } from './applications.dto';
 import { ApplicationsService } from './applications.service';
+import { ApplicationDto, ApplicationListExtrasDto } from './applications.responses';
 
 /** Routes open to people without an account are throttled per client. */
 const APPLYING = { default: { limit: 10, ttl: 60_000 } };
@@ -92,7 +93,7 @@ export class ApplicationsController {
 
   @Get()
   @ApiOperation({ summary: 'List applications' })
-  @ApiOkResponse({ type: [ApplicationDto] })
+  @ApiPagedResponse(ApplicationDto, ApplicationListExtrasDto)
   async list(@Query() query: ListApplicationsQueryDto) {
     const result = await this.applications.list(query);
     return paged(result.applications, result.pagination, { stats: result.stats });
@@ -160,7 +161,10 @@ export class ApplicationsController {
     summary: 'Apply to a cohort, with the token from the emailed link (or as an admin)',
   })
   @ApiCreatedResponse({ type: ApplicationDto })
-  create(@Body() dto: CreateApplicationDto, @OptionalUser() user: AuthenticatedUser | null) {
+  create(
+    @Body() dto: CreateApplicationDto,
+    @OptionalUser() user: AuthenticatedUser | null,
+  ): Promise<ApplicationDto> {
     return this.applications.create(dto, user);
   }
 
@@ -181,14 +185,17 @@ export class ApplicationsController {
     @Param('id', ParseId) id: string,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applications.get(id, user, proofOf(user, undefined, email).email);
   }
 
   @Patch(':id')
   @ApiOperation({ summary: 'Correct an applicant’s details or answers' })
   @ApiOkResponse({ type: ApplicationDto })
-  update(@Param('id', ParseId) id: string, @Body() dto: UpdateApplicationDto) {
+  update(
+    @Param('id', ParseId) id: string,
+    @Body() dto: UpdateApplicationDto,
+  ): Promise<ApplicationDto> {
     return this.applications.update(id, dto);
   }
 
@@ -199,7 +206,7 @@ export class ApplicationsController {
     @Param('id', ParseId) id: string,
     @Body() dto: UpdateApplicationStatusDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applications.updateStatus(id, dto.status, user.id);
   }
 
@@ -211,7 +218,7 @@ export class ApplicationsController {
     @Param('id', ParseId) id: string,
     @Body() dto: ApplicationNoteDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applications.addNote(id, dto.note, user.id);
   }
 
@@ -219,7 +226,10 @@ export class ApplicationsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Attach a file to an application' })
   @ApiOkResponse({ type: ApplicationDto })
-  addDocument(@Param('id', ParseId) id: string, @Body() dto: UploadFileDto) {
+  addDocument(
+    @Param('id', ParseId) id: string,
+    @Body() dto: UploadFileDto,
+  ): Promise<ApplicationDto> {
     return this.applications.addDocument(id, dto);
   }
 
@@ -230,7 +240,7 @@ export class ApplicationsController {
     @Param('id', ParseId) id: string,
     @Body() dto: BulkReviewDocumentsDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applications.bulkReviewDocuments(id, dto, user.id);
   }
 
@@ -242,7 +252,7 @@ export class ApplicationsController {
     @Param('documentId', ParseId) documentId: string,
     @Body() dto: ReviewDocumentDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applications.reviewDocument(id, documentId, dto, user.id);
   }
 
@@ -260,7 +270,7 @@ export class ApplicationsController {
     @Body() dto: ApplicantProofDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.submitAssessment(id, proofOf(user, dto.applicantEmail, email));
   }
 
@@ -276,7 +286,7 @@ export class ApplicationsController {
     @Body() dto: AcceptAdmissionDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.acceptAdmission(
       id,
       proofOf(user, dto.applicantEmail, email),
@@ -296,7 +306,7 @@ export class ApplicationsController {
     @Body() dto: ApplicantProofDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.declineAdmission(id, proofOf(user, dto.applicantEmail, email));
   }
 
@@ -312,7 +322,7 @@ export class ApplicationsController {
     @Body() dto: SubmitOnboardingDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.submitOnboarding(
       id,
       proofOf(user, dto.applicantEmail, email),
@@ -334,7 +344,7 @@ export class ApplicationsController {
     @Body() dto: ApplicantUploadDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.uploadOnboardingDocument(
       id,
       proofOf(user, dto.applicantEmail, email),
@@ -354,7 +364,7 @@ export class ApplicationsController {
     @Body() dto: ApplicantProofDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.resubmitOnboarding(id, proofOf(user, dto.applicantEmail, email));
   }
 
@@ -370,7 +380,7 @@ export class ApplicationsController {
     @Query() query: ApplicantProofDto,
     @OptionalUser() user: AuthenticatedUser | null,
     @Headers(EMAIL_HEADER) email?: string,
-  ) {
+  ): Promise<ApplicationDto> {
     return this.applicant.deleteRejectedDocument(
       id,
       documentId,

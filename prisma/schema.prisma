@@ -30,8 +30,6 @@ model User {
   profile                Profile?
   student                Student?
   tutor                  Tutor?
-  emailTemplates         EmailTemplate[]         @relation("EmailTemplateCreator")
-  emailMessages          EmailMessage[]          @relation("EmailMessageSender")
   resources              Resource[]
   sessions               AuthSession[]
   assessmentsCreated     Assessment[]
@@ -571,62 +569,6 @@ enum TrackStatus {
   ARCHIVED
 }
 
-enum EmailRecipientType {
-  ADMINS
-  TUTORS
-  STUDENTS
-  COHORT
-  TRACK
-}
-
-enum EmailMessageStatus {
-  PENDING
-  SENDING
-  SENT
-  FAILED
-}
-
-/// `email_templates` and `email_messages` are used only by the old API and go when it does.
-model EmailTemplate {
-  id           String         @id @default(uuid()) @db.Uuid
-  name         String
-  subject      String
-  body         String         @db.Text
-  placeholders Json           @default("[]")
-  createdById  String         @map("created_by_id") @db.Uuid
-  createdAt    DateTime       @default(now()) @map("created_at")
-  updatedAt    DateTime       @updatedAt @map("updated_at")
-  createdBy    User           @relation("EmailTemplateCreator", fields: [createdById], references: [id])
-  messages     EmailMessage[] @relation("EmailMessageTemplate")
-
-  @@index([createdById])
-  @@map("email_templates")
-}
-
-model EmailMessage {
-  id              String             @id @default(uuid()) @db.Uuid
-  templateId      String?            @map("template_id") @db.Uuid
-  subject         String
-  body            String             @db.Text
-  recipientType   EmailRecipientType @map("recipient_type")
-  recipientFilter Json?              @map("recipient_filter")
-  totalRecipients Int                @default(0) @map("total_recipients")
-  successCount    Int                @default(0) @map("success_count")
-  failCount       Int                @default(0) @map("fail_count")
-  status          EmailMessageStatus @default(PENDING)
-  sentById        String             @map("sent_by_id") @db.Uuid
-  sentAt          DateTime?          @map("sent_at")
-  createdAt       DateTime           @default(now()) @map("created_at")
-  template        EmailTemplate?     @relation("EmailMessageTemplate", fields: [templateId], references: [id])
-  sentBy          User               @relation("EmailMessageSender", fields: [sentById], references: [id])
-
-  @@index([templateId])
-  @@index([sentById])
-  @@index([status])
-  @@index([createdAt])
-  @@map("email_messages")
-}
-
 enum ResourceType {
   PDF
   YOUTUBE
@@ -695,7 +637,7 @@ enum EmailOutboxStatus {
 }
 
 /// Transactional email outbox: written in the same transaction as the change that causes the
-/// email, sent by the worker. `email_messages` above belongs to the old API, not this.
+/// email, sent by the worker.
 model EmailOutbox {
   id                String            @id @db.Uuid
   templateKey       String            @map("template_key") @db.VarChar(60)

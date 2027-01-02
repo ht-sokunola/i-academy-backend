@@ -9,7 +9,13 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { OptionalUser } from '../../common/decorators/optional-user.decorator';
@@ -27,6 +33,18 @@ import {
   SubmitSessionDto,
 } from './assessments.dto';
 import { SessionsService } from './sessions.service';
+import {
+  AnswersSavedDto,
+  MyAssignmentDto,
+  MyAssignmentListDto,
+  ProctoringEventDto,
+  ProctoringEventListDto,
+  ProctoringSummaryDto,
+  SessionStatusDto,
+  StartedSessionDto,
+  SubmittedDto,
+  SubmittedSessionDto,
+} from './assessments.responses';
 
 /** Starting and submitting are open to applicants without an account, so they are rate limited. */
 const TAKING = { default: { limit: 20, ttl: 60_000 } };
@@ -52,7 +70,11 @@ export class SessionsController {
   @ApiOperation({
     summary: 'Start an attempt, or pick up the one already running, and get its questions',
   })
-  start(@Body() dto: StartSessionDto, @OptionalUser() user: AuthenticatedUser | null) {
+  @ApiOkResponse({ type: StartedSessionDto })
+  start(
+    @Body() dto: StartSessionDto,
+    @OptionalUser() user: AuthenticatedUser | null,
+  ): Promise<StartedSessionDto> {
     return this.sessions.start(dto, user);
   }
 
@@ -60,11 +82,12 @@ export class SessionsController {
   @Throttle(DURING)
   @Put('sessions/:id/answers')
   @ApiOperation({ summary: 'Save answers so far' })
+  @ApiOkResponse({ type: AnswersSavedDto })
   saveAnswers(
     @Param('id', ParseId) id: string,
     @Body() dto: SaveAnswersDto,
     @OptionalUser() user: AuthenticatedUser | null,
-  ) {
+  ): Promise<AnswersSavedDto> {
     return this.sessions.saveAnswers(id, dto.answers, user);
   }
 
@@ -73,11 +96,12 @@ export class SessionsController {
   @Post('sessions/:id/submit')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Submit an attempt for marking' })
+  @ApiOkResponse({ type: SubmittedSessionDto })
   submitSession(
     @Param('id', ParseId) id: string,
     @Body() dto: SubmitSessionDto,
     @OptionalUser() user: AuthenticatedUser | null,
-  ) {
+  ): Promise<SubmittedSessionDto> {
     return this.sessions.submit(id, dto.answers, user);
   }
 
@@ -85,7 +109,11 @@ export class SessionsController {
   @Throttle(DURING)
   @Get('sessions/:id')
   @ApiOperation({ summary: 'Where an attempt stands, and its score once marked' })
-  status(@Param('id', ParseId) id: string, @OptionalUser() user: AuthenticatedUser | null) {
+  @ApiOkResponse({ type: SessionStatusDto })
+  status(
+    @Param('id', ParseId) id: string,
+    @OptionalUser() user: AuthenticatedUser | null,
+  ): Promise<SessionStatusDto> {
     return this.sessions.status(id, user);
   }
 
@@ -93,27 +121,33 @@ export class SessionsController {
   @Throttle(DURING)
   @Post('sessions/:id/events')
   @ApiOperation({ summary: 'Record a proctoring event during an attempt' })
+  @ApiCreatedResponse({ type: ProctoringEventDto })
   logEvent(
     @Param('id', ParseId) id: string,
     @Body() dto: LogEventDto,
     @OptionalUser() user: AuthenticatedUser | null,
-  ) {
+  ): Promise<ProctoringEventDto> {
     return this.sessions.logEvent(id, dto.event_type, dto.event_data, user);
   }
 
   @Get('sessions/:id/events')
   @ApiOperation({ summary: 'The proctoring events of an attempt' })
+  @ApiOkResponse({ type: ProctoringEventListDto })
   events(
     @Param('id', ParseId) id: string,
     @Query() query: ListEventsQueryDto,
     @CurrentUser() user: AuthenticatedUser,
-  ) {
+  ): Promise<ProctoringEventListDto> {
     return this.sessions.events(id, user, query.event_type);
   }
 
   @Get('sessions/:id/summary')
   @ApiOperation({ summary: 'Violations and integrity score of an attempt' })
-  summary(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: ProctoringSummaryDto })
+  summary(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<ProctoringSummaryDto> {
     return this.sessions.summary(id, user);
   }
 
@@ -122,7 +156,11 @@ export class SessionsController {
   @Post('submit')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Submit an attempt for marking (session id in the body)' })
-  async submit(@Body() dto: SubmitAssessmentDto, @OptionalUser() user: AuthenticatedUser | null) {
+  @ApiOkResponse({ type: SubmittedDto })
+  async submit(
+    @Body() dto: SubmitAssessmentDto,
+    @OptionalUser() user: AuthenticatedUser | null,
+  ): Promise<SubmittedDto> {
     const result = await this.sessions.submit(dto.session_id, dto.answers, user, dto.assessment_id);
     return {
       assessment_id: result.assessment_id,
@@ -136,7 +174,11 @@ export class SessionsController {
   @Authenticated()
   @Get('my-assignments')
   @ApiOperation({ summary: 'The assessments assigned to the signed-in person' })
-  myAssignments(@Query() query: MyAssignmentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: MyAssignmentListDto })
+  myAssignments(
+    @Query() query: MyAssignmentsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<MyAssignmentListDto> {
     return this.sessions.myAssignments(user, query);
   }
 
@@ -145,7 +187,11 @@ export class SessionsController {
   @Authenticated()
   @Get('my-assignments/:id')
   @ApiOperation({ summary: 'One assessment assigned to the signed-in person' })
-  myAssignment(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: MyAssignmentDto })
+  myAssignment(
+    @Param('id', ParseId) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<MyAssignmentDto> {
     return this.sessions.myAssignment(user, id);
   }
 }

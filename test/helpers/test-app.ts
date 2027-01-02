@@ -30,6 +30,7 @@ import {
   BREACHED_PASSWORD_CHECKER,
   type BreachedPasswordChecker,
 } from '../../src/modules/identity/breached-password/breached-password.checker';
+import { checkDescribedResponses } from './described-responses';
 
 /** A clock tests can move: `clock.set('2027-01-20T20:00:00+01:00')`. */
 export class TestClock {
@@ -167,6 +168,7 @@ export async function createTestApp(now = '2027-01-20T12:00:00+01:00'): Promise<
     .useValue(meetings)
     .compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bufferLogs: true });
+  checkDescribedResponses(app);
   configureApp(app);
   try {
     await app.init();

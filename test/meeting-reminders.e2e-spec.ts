@@ -3,6 +3,7 @@ import request from 'supertest';
 import { CohortStatus, Role, StudentStatus, TrackStatus } from '../src/generated/prisma/enums';
 import { MeetingMailer } from '../src/modules/meetings/meeting-mailer.service';
 import { MeetingReminders } from '../src/modules/notifications/meeting-reminders.service';
+import { emailFaults } from './helpers/email-slots';
 import {
   auth,
   createTestApp,
@@ -177,6 +178,25 @@ describe('Meeting reminders', () => {
       expect(await sweep()).toBe(0);
     }
     expect(await remindersTo(ada.email)).toHaveLength(1);
+  });
+
+  it('fills every slot of the email, for a guest with no name too', async () => {
+    await create();
+    ctx.clock.set('2027-01-21T08:00:00.000Z');
+    expect(await sweep()).toBe(4);
+    const rows = await ctx.prisma.emailOutbox.findMany({
+      where: { templateKey: 'meeting-reminder' },
+    });
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      const payload = ctx.outbox.openPayload(row.payloadEnc!);
+      expect({ to: row.toEmail, faults: emailFaults('meeting-reminder', payload) }).toEqual({
+        to: row.toEmail,
+        faults: [],
+      });
+    }
+    const [guest] = await remindersTo('guest@example.com');
+    expect(guest.data.Name).toBe('there');
   });
 
   it('still reminds, late, when the worker was down at the hour mark', async () => {

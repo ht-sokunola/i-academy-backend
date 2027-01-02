@@ -23,6 +23,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiNullResponse, ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   AddTutorsDto,
@@ -46,7 +47,7 @@ export class TracksController {
   @ApiOperation({
     summary: 'List tracks. Without a sign-in: active tracks only, and no tutor names.',
   })
-  @ApiOkResponse({ type: [TrackDto] })
+  @ApiPagedResponse(TrackDto)
   async list(@Query() query: ListTracksQueryDto, @OptionalUser() user: AuthenticatedUser | null) {
     const result = await this.tracks.list(query, user !== null);
     return paged(result.tracks, result.pagination);
@@ -99,6 +100,7 @@ export class TracksController {
   @ApiOperation({
     summary: 'Delete a track for good. Refused (409) while it is active or anything uses it.',
   })
+  @ApiNullResponse('Deleted')
   async remove(@Param('id', ParseId) id: string): Promise<null> {
     await this.tracks.remove(id);
     return null;

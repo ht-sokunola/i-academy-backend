@@ -10,6 +10,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
 import { AttendanceStatus } from '../../generated/prisma/enums';
 import { MeetingAttendance } from '../meetings/meeting-attendance.service';
+import type { ProgressRecordDto } from './students.responses';
 import { StudentAccess, type StudentRelation } from './student-access.service';
 import type {
   CreateProgressDto,
@@ -35,13 +36,13 @@ const MEETING_VERDICT: Partial<Record<AttendanceStatus, boolean>> = {
 const READERS: StudentRelation[] = ['admin', 'teacher', 'self'];
 const RECORDERS: StudentRelation[] = ['admin', 'teacher'];
 
-const presentProgress = (row: ProgressRow) => ({
+const presentProgress = (row: ProgressRow): ProgressRecordDto => ({
   id: row.id,
   enrollment: row.enrollment,
   milestone: row.milestone,
   status: row.status,
   score: row.score,
-  metadata: row.metadata ?? null,
+  metadata: row.metadata as Record<string, unknown> | null,
   recordedAt: row.recordedAt.toISOString(),
 });
 

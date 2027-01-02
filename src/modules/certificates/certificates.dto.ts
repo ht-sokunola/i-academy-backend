@@ -134,3 +134,12 @@ export class VerifiedCertificateDto {
   @ApiProperty() issuedAt!: string;
   @ApiProperty({ nullable: true, type: String }) revokedAt!: string | null;
 }
+
+export class CertificateStatsDto implements Record<CertificateStatus, number> {
+  @ApiProperty() ISSUED!: number;
+  @ApiProperty() REVOKED!: number;
+}
+
+export class CertificateListExtrasDto {
+  @ApiProperty({ type: CertificateStatsDto }) stats!: CertificateStatsDto;
+}

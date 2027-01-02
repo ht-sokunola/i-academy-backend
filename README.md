@@ -65,7 +65,7 @@ One image runs twice: the API (`node dist/main.js`, the default) and the worker
 database migrations and exits.
 
 `.github/workflows/release.yml` is a **draft and switched off**. It follows the way the old API
-ships (ECR, then a Dokploy webhook), which the owner has not confirmed for this service. Once
+shipped (ECR, then a Dokploy webhook), which the owner has not confirmed for this service. Once
 switched on, a person starts it from `main` and picks `staging` or `production`. It runs the CI
 checks, builds, scans and pushes both images under the commit SHA, waits for approval, migrates,
 moves the environment's tag, asks Dokploy to deploy, and checks health. What a Dokploy webhook
@@ -124,15 +124,13 @@ The portal:
 | `AUTH_SECRET`, `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_SECRET`                       | Run                                                                                         | yes    |
 | `GOOGLE_CLIENT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_TENANT_ID`                       | Run                                                                                         | no     |
 
-`NEXT_PUBLIC_API_TARGET` must not be `legacy` when the portal is built.
-
 ### What to create
 
 **AWS**
 
-- _Bucket._ Keep using the old API's bucket when keeping its database: the rows point at files in
-  it. Block all public access. Allow `GET` from the portal's address in the bucket's CORS rules, or
-  PDF and Word previews fail.
+- _Bucket._ An existing database keeps the bucket it has: its rows point at files in it. Block all
+  public access. Allow `GET` from the portal's address in the bucket's CORS rules, or PDF and Word
+  previews fail.
 - _Permissions for the API and worker:_ `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on
   `arn:aws:s3:::<bucket>/*`. Prefer a role on the host. On EC2, containers reach it only when the
   instance metadata hop limit is 2.
@@ -168,8 +166,8 @@ The portal:
   local test) and longer for the worker, which finishes the jobs it has. Docker's default is 10.
 - Update order "start first", failure action "rollback". The image has its own health check, which
   suits both processes.
-- Registry login: an ECR password lasts 12 hours, so a saved one stops working. Use whatever keeps
-  the old API's login fresh, or an ECR credential helper on the host.
+- Registry login: an ECR password lasts 12 hours, so a saved one stops working. Use an ECR
+  credential helper on the host, or a scheduled job that logs in again.
 - If the portal reaches the API through Dokploy's proxy, check that the proxy passes on
   `X-Forwarded-For`, or every visitor shares one rate limit. Calling the API on the internal
   network, with `TRUST_PROXY=1`, avoids the question.
@@ -181,10 +179,10 @@ Do all of it on staging first, with a copy of the production database.
 1. Commit everything, migrations included: a release builds only what is on `main`.
 2. Create the AWS, GitHub and Dokploy items above. Do not deploy in Dokploy yet: the image it asks
    for does not exist.
-3. Back up the database. The job applies this repository's 13 migrations on top of the portal's 29.
+3. Back up the database. The job applies the migrations the database does not have yet.
    One of them clears the passwords of applicants who are not enrolled (decision 45).
-4. Stop the old API. It runs its own scheduled jobs on the same database, and sign-ins do not carry
-   over (decision 3), so the two should not serve together.
+4. Take down any portal released before this API: that build answers requests and runs scheduled jobs
+   on the same database by itself. Everyone signs in again afterwards (decision 3).
 5. Set `RELEASE_ENABLED` to `true` and run **Release**.
 6. In Dokploy, confirm that the API and the worker both run the new commit and that the worker's log
    says "Worker started".
@@ -230,11 +228,6 @@ docker push <image>:production
 Then deploy the worker and the API in Dokploy. Re-running an old Release run is not a rollback: it
 goes through the checks again, and its older migrate image finds nothing to undo.
 
-Going back to the **old API** after the first deployment also needs a portal built with
-`NEXT_PUBLIC_API_TARGET=legacy`. Anyone who signed in with a password in the meantime must reset it:
-their hash is now argon2id, which the old API cannot read. If that is not acceptable, restore the
-backup and lose what was entered since.
-
 ## Layout
 
 | Path                           | What lives there                                                     |
@@ -250,6 +243,9 @@ backup and lose what was entered since.
 ## Conventions
 
 - Success: `{ "success": true, "data": … }`; lists add `pagination` beside `data`.
+- Every route describes what it returns. Decorators name the `data` only (`@ApiPagedResponse` on a
+  list, `@ApiNullResponse` on a deletion) and the envelope is added for them. The end-to-end tests
+  compare each real answer with that description.
 - Failure: `{ "success": false, "statusCode", "code", "message", "field?", "details?", "requestId" }`.
 - Every route needs a signed-in super admin unless it says otherwise with `@Public()`,
   `@Authenticated()` or `@Roles(…)`.

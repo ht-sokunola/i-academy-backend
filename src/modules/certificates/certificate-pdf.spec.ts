@@ -2,12 +2,14 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import PDFDocument from 'pdfkit';
+import qrcode from 'qrcode-generator';
 import {
   certificateFonts,
   FONT_FILES,
   MIN_FONT_SIZE,
   printable,
   printedDate,
+  QR_SIZE,
   renderCertificatePdf,
 } from './certificate-pdf';
 
@@ -54,6 +56,16 @@ function textLayer(pdf: Buffer): PrintedLine[] {
     return { font, size: Number(size), text: text.normalize('NFC') };
   });
 }
+
+/** The filled rectangles of an uncompressed PDF made here: x, y, width, height from the top left. */
+const filledShapes = (pdf: Buffer): number[][] =>
+  [
+    ...pdf
+      .toString('latin1')
+      .matchAll(/((?:^[-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ re\n)+)(?:(?!S$).*\n){0,3}f\n/gm),
+  ]
+    .map(([, shapes]) => shapes.trim().split('\n'))
+    .flatMap((shapes) => shapes.map((shape) => shape.split(' ').slice(0, 4).map(Number)));
 
 describe('printable', () => {
   it('keeps what the built-in fonts can draw', () => {
@@ -107,6 +119,42 @@ describe('renderCertificatePdf', () => {
     expect(pdf).toMatch(/\/MediaBox \[0 0 841\.89 595\.28\]/);
     // The verify address is a real link, not only text.
     expect(pdf).toContain('https://portal.test/verify/7K2M9QX4T0BD');
+  });
+
+  it.each([
+    ['usual', 'https://portal.test/verify/7K2M9QX4T0BD'],
+    ['long', 'https://portal.staging.academy.example.com/verify/7K2M9QX4T0BD'],
+  ])('prints a QR code of the %s verify address, clear of the text', async (_length, verifyUrl) => {
+    const pdf = await renderCertificatePdf({ ...certificate, verifyUrl }, { compress: false });
+    expect(pages(pdf)).toHaveLength(1);
+    const code = qrcode(0, 'M');
+    code.addData(verifyUrl);
+    code.make();
+    const count = code.getModuleCount();
+    const square = QR_SIZE / count;
+    const shapes = filledShapes(pdf);
+    const left = Math.min(...shapes.map(([x]) => x));
+    const top = Math.min(...shapes.map(([, y]) => y));
+    // Every dark square of the code is drawn and no other.
+    const drawn = new Set<string>();
+    for (const [x, y, width] of shapes) {
+      const row = Math.round((y - top) / square);
+      const first = Math.round((x - left) / square);
+      const run = Math.round(width / square);
+      for (let i = 0; i < run; i += 1) drawn.add(`${row},${first + i}`);
+    }
+    const expected = new Set<string>();
+    for (let row = 0; row < count; row += 1) {
+      for (let col = 0; col < count; col += 1) {
+        if (code.isDark(row, col)) expected.add(`${row},${col}`);
+      }
+    }
+    expect(drawn).toEqual(expected);
+    // Inside the frame (38 points in), with room for the code's clear margin.
+    expect(left + QR_SIZE).toBeLessThan(841.89 - 38 - 4 * square);
+    expect(top + QR_SIZE).toBeLessThan(595.28 - 38 - 4 * square);
+    // Pressing the code opens the address, as the printed one does.
+    expect(pdf.toString('latin1').split(`/URI (${verifyUrl})`)).toHaveLength(3);
   });
 
   it('ships the typeface with its licence', () => {

@@ -1,9 +1,10 @@
 import { Body, Controller, Get, Put } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsObject } from 'class-validator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../generated/prisma/enums';
 import { RolePermissionsService } from './role-permissions.service';
+import { PermissionCatalogueDto, RolePermissionsDto } from './role-permissions.responses';
 
 export class UpdateRolePermissionsDto {
   /** Checked key by key in the service: role → list of permission keys. */
@@ -20,13 +21,15 @@ export class RolePermissionsController {
 
   @Get()
   @ApiOperation({ summary: 'Permissions per role' })
-  getAll() {
+  @ApiOkResponse({ type: RolePermissionsDto })
+  getAll(): Promise<RolePermissionsDto> {
     return this.service.getAll();
   }
 
   @Get('meta')
   @ApiOperation({ summary: 'Every permission, grouped and described' })
-  meta() {
+  @ApiOkResponse({ type: PermissionCatalogueDto })
+  meta(): PermissionCatalogueDto {
     return { categories: this.service.categories() };
   }
 
@@ -45,7 +48,8 @@ export class RolePermissionsController {
       },
     },
   })
-  replace(@Body() dto: UpdateRolePermissionsDto) {
+  @ApiOkResponse({ type: RolePermissionsDto })
+  replace(@Body() dto: UpdateRolePermissionsDto): Promise<RolePermissionsDto> {
     return this.service.replace(dto.mappings);
   }
 }

@@ -112,7 +112,7 @@ export class ListResourcesQueryDto extends SortedPageQuery([
 }
 
 class ResourceFields {
-  @ApiPropertyOptional({ nullable: true, description: 'Bytes' })
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Bytes' })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsInt()
@@ -120,7 +120,7 @@ class ResourceFields {
   @Max(MAX_FILE_BYTES)
   size?: number | null;
 
-  @ApiPropertyOptional({ nullable: true, description: 'Seconds' })
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Seconds' })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsInt()
@@ -128,21 +128,28 @@ class ResourceFields {
   @Max(86_400)
   duration?: number | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsString()
   @MaxLength(100)
   mimeType?: string | null;
 
-  @ApiPropertyOptional({ nullable: true, description: 'An http(s) link to an image' })
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'An http(s) link to an image' })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @Trim()
   @Check((value) => value.length <= 2048 && isWebUrl(value), 'Enter an http(s) link.')
   thumbnail?: string | null;
 
-  @ApiPropertyOptional({ type: Object, nullable: true })
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: {
+      oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }],
+      nullable: true,
+    },
+    nullable: true,
+  })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsShallowMetadata()
@@ -185,7 +192,7 @@ export class CreateResourceDto extends ResourceFields {
 export class UpdateResourceDto extends ResourceFields {
   @ApiPropertyOptional() @IsOptional() @PlainText() @IsString() @Length(1, 255) title?: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @PlainText()

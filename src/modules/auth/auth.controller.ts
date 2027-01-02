@@ -48,6 +48,7 @@ import {
   TokenPairDto,
   VerifyNonceResponseDto,
 } from './dto/auth.responses';
+import { JwksDto } from './dto/jwks.dto';
 import { JwtKeysService } from './jwt-keys.service';
 
 /** Credential and email-sending endpoints are throttled tightly per client. */
@@ -285,7 +286,8 @@ export class JwksController {
 
   /** Public keys so the Next.js server can verify access tokens without a shared secret. */
   @Get('jwks.json')
-  jwks() {
+  @ApiOkResponse({ type: JwksDto })
+  jwks(): JwksDto {
     return this.keys.getJwks();
   }
 }

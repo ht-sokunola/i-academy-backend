@@ -7,6 +7,7 @@ import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { SecretBox } from '../../common/utils/crypto.util';
 import {
+  type AiProvider,
   type AssessmentConfig,
   DEFAULT_AI_MODELS,
   type SecurityConfig,
@@ -15,6 +16,7 @@ import { CLOCK, Clock } from '../../core/clock/clock';
 import { PrismaRepository } from '../../core/prisma/prisma.repository';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
+import type { AiProviderSettingsViewDto, AiProvidersDto } from './ai-provider.responses';
 import { AiBusyError } from './ai-caller';
 import { AiConnection, AiRefusedError } from './ai-connection';
 import type { AiProviderSettingsDto } from './ai-provider.dto';
@@ -100,10 +102,10 @@ export class AiProviderService extends PrismaRepository {
   // ── For the super admin's settings ─────────────────────────────────────────
 
   /** What is in force and what is saved for each provider. Keys are never returned. */
-  async settings() {
+  async settings(): Promise<AiProviderSettingsViewDto> {
     const row = await this.row();
     const { environment } = this;
-    const providers = Object.fromEntries(
+    const states = Object.fromEntries(
       AI_CHOICES.map((name) => {
         const saved = this.tryOpen(row, name);
         return [
@@ -137,12 +139,12 @@ export class AiProviderService extends PrismaRepository {
     return {
       /** Which settings apply now. */
       source: row ? ('saved' as const) : ('environment' as const),
-      provider: row?.provider ?? environment.provider,
+      provider: (row?.provider as AiProvider | undefined) ?? environment.provider,
       model: problem ? '' : modelOf(active),
       fallback_model: problem ? '' : active.fallbackModel,
       /** Why the saved choice cannot be used, when it cannot. */
       problem,
-      providers,
+      providers: states as unknown as AiProvidersDto,
       /** What applies when nothing is saved. Names only. */
       environment: {
         provider: environment.provider,

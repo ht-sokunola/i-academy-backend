@@ -661,7 +661,8 @@ export class ApplicationsService extends PrismaRepository {
   /**
    * Once every onboarding document has a decision, the student moves on: to "documents
    * accepted" (`ONBOARDING_ACCEPTED`, shown as Verified) when every required one is approved, or back to the
-   * applicant (with an email listing what to replace) when any is rejected. Reviewing one
+   * applicant (with an email listing what to replace) when any is rejected. With none rejected
+   * and one still to arrive, they wait for it. Reviewing one
    * document or many goes through here, so both end in the same place.
    *
    * It never enrols. Enrolling is the admin's next step on the student (decision 41), and is
@@ -675,10 +676,21 @@ export class ApplicationsService extends PrismaRepository {
     );
     if (!documents.length || !decided) return [];
     const rejected = documents.filter((doc) => doc.reviewStatus === 'rejected');
-    // All approved so far, but a required document never arrived: not verified yet.
-    if (!rejected.length && !checkEnrolment(documents, application.track?.name).ready) return [];
     const metadata = metadataOf(application);
     if (typeof metadata.studentId !== 'string') return [];
+    // All approved so far, but a required document never arrived: not verified yet. If a rejection
+    // was just taken back, the student waits again where they were before it.
+    if (!rejected.length && !checkEnrolment(documents, application.track?.name).ready) {
+      await this.db.student.updateMany({
+        where: { id: metadata.studentId, status: StudentStatus.ONBOARDING_REJECTED },
+        data: {
+          status: metadata.onboardingCompleted
+            ? StudentStatus.ONBOARDING_SUBMITTED
+            : StudentStatus.ONBOARDING,
+        },
+      });
+      return [];
+    }
 
     const moved = await this.db.student.updateMany({
       where: { id: metadata.studentId, status: { in: ONBOARDING } },
