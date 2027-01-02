@@ -5,6 +5,7 @@ import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { json } from 'express';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
+import { describeEnvelope } from './common/openapi/responses';
 import type { AppConfig } from './config';
 import { requestIdMiddleware } from './core/context/request-id.middleware';
 import { DiskObjectStorage, LOCAL_FILES_PATH } from './core/storage/disk-object-storage';
@@ -24,7 +25,7 @@ export function buildOpenApi(app: INestApplication): OpenAPIObject {
     .setVersion('1.0')
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })
     .build();
-  return SwaggerModule.createDocument(app, config);
+  return describeEnvelope(SwaggerModule.createDocument(app, config));
 }
 
 /** Shared by `main.ts` and the e2e tests so both run the exact same HTTP pipeline. */
