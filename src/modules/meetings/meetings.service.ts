@@ -350,7 +350,7 @@ export class MeetingsService extends PrismaRepository {
       provider: meeting.provider,
       join_url: meeting.joinUrl,
       join_web_url: meeting.joinUrl,
-      // Starting the call as host, and its passcode, are for whoever runs the meeting.
+      // Starting the call as host is for whoever runs the meeting; everyone needs the passcode to join.
       host_url: runs ? meeting.hostUrl : null,
       passcode: meeting.passcode,
       dial_in_url: '',
