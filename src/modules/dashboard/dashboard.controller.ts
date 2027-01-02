@@ -1,10 +1,24 @@
 import { Controller, Get } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiExtraModels,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { Role } from '../../generated/prisma/enums';
 import { DashboardService } from './dashboard.service';
+import {
+  ApplicationsDashboardDto,
+  CohortDashboardDto,
+  StudentDashboardDto,
+  SuperAdminDashboardDto,
+  TrainerDashboardDto,
+} from './dashboard.responses';
 
 @ApiTags('dashboard')
 @ApiBearerAuth()
@@ -15,21 +29,24 @@ export class DashboardController {
   @Roles(Role.STUDENT)
   @Get('student')
   @ApiOperation({ summary: 'The signed-in student’s attendance, progress, cohort and sessions' })
-  student(@CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: StudentDashboardDto })
+  student(@CurrentUser() user: AuthenticatedUser): Promise<StudentDashboardDto> {
     return this.dashboard.student(user);
   }
 
   @Roles(Role.TRAINER, Role.TUTOR)
   @Get('trainer')
   @ApiOperation({ summary: 'The cohorts and students of the tracks the signed-in person teaches' })
-  trainer(@CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: TrainerDashboardDto })
+  trainer(@CurrentUser() user: AuthenticatedUser): Promise<TrainerDashboardDto> {
     return this.dashboard.trainer(user);
   }
 
   @Roles(Role.SUPER_ADMIN)
   @Get('superadmin')
   @ApiOperation({ summary: 'Platform health: changes made, errors, accounts and email delivery' })
-  superAdmin() {
+  @ApiOkResponse({ type: SuperAdminDashboardDto })
+  superAdmin(): Promise<SuperAdminDashboardDto> {
     return this.dashboard.superAdmin();
   }
 
@@ -38,7 +55,16 @@ export class DashboardController {
   @ApiOperation({
     summary: 'The current cohort: its applications before it starts, its students after',
   })
-  admin() {
+  @ApiExtraModels(CohortDashboardDto, ApplicationsDashboardDto)
+  @ApiOkResponse({
+    schema: {
+      oneOf: [
+        { $ref: getSchemaPath(CohortDashboardDto) },
+        { $ref: getSchemaPath(ApplicationsDashboardDto) },
+      ],
+    },
+  })
+  admin(): Promise<CohortDashboardDto | ApplicationsDashboardDto> {
     return this.dashboard.admin();
   }
 }
