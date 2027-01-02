@@ -685,6 +685,7 @@ describe('Applications', () => {
         state: 'not_started',
         startedAt: null,
         submittedAt: null,
+        distributionId: null,
       });
 
       const start = await api()
@@ -697,7 +698,12 @@ describe('Applications', () => {
         .expect(200);
       expect((await own()).body.data).toMatchObject({
         status: 'ASSESSMENT_SCHEDULED',
-        entryTest: { state: 'in_progress', startedAt: NOW_ISO, submittedAt: null },
+        entryTest: {
+          state: 'in_progress',
+          startedAt: NOW_ISO,
+          submittedAt: null,
+          distributionId,
+        },
       });
 
       ctx.clock.advance(5 * 60_000);

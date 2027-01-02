@@ -12,8 +12,6 @@ export interface NotificationPreferences {
   reminder_emails: boolean;
   /** The score once an assessment is marked. */
   result_emails: boolean;
-  /** An email copy of notifications staff send to the portal inbox. */
-  inbox_copy_emails: boolean;
 }
 export type PreferenceKey = keyof NotificationPreferences;
 /** A switch for one kind of email. `email_enabled` is not one: it sits above them all. */
@@ -25,7 +23,6 @@ export const DEFAULT_PREFERENCES: NotificationPreferences = {
   update_emails: true,
   reminder_emails: true,
   result_emails: true,
-  inbox_copy_emails: false,
 };
 
 /**
@@ -38,7 +35,6 @@ export const DEPRECATED_PREFERENCE_NAMES = {
   email_notifications: 'email_enabled',
   push_notifications: 'reminder_emails',
   weekly_reports: 'result_emails',
-  sms_notifications: 'inbox_copy_emails',
 } as const satisfies Record<string, PreferenceKey>;
 
 /** A stored row as the switches above. */
@@ -47,13 +43,11 @@ export const fromRow = (row: {
   updateEmails: boolean;
   reminderEmails: boolean;
   resultEmails: boolean;
-  inboxCopyEmails: boolean;
 }): NotificationPreferences => ({
   email_enabled: row.emailEnabled,
   update_emails: row.updateEmails,
   reminder_emails: row.reminderEmails,
   result_emails: row.resultEmails,
-  inbox_copy_emails: row.inboxCopyEmails,
 });
 
 /** Mail that is part of using the service. No switch stops it. */
@@ -74,7 +68,6 @@ export const NOTICE_RULES = {
   'application.entry_test': ALWAYS,
   'application.decision': ALWAYS,
   'application.onboarding': ALWAYS,
-  'staff.email': ALWAYS,
   'certificate.issued': ALWAYS,
   // Optional.
   'session.scheduled': 'update_emails',
@@ -85,55 +78,44 @@ export const NOTICE_RULES = {
   'session.reminder': 'reminder_emails',
   'assessment.reminder': 'reminder_emails',
   'assessment.graded': 'result_emails',
-  'notification.copy': 'inbox_copy_emails',
 } as const satisfies Record<string, CategoryKey | typeof ALWAYS>;
 
 export type NoticeKind = keyof typeof NOTICE_RULES;
-
-/** The portal inbox is where notifications live, so it has no switch. */
-export type NoticeChannel = 'email' | 'in_app';
 
 export const isTransactional = (kind: NoticeKind): boolean => NOTICE_RULES[kind] === ALWAYS;
 
 /** The one rule, on preferences already in hand. */
 export function allows(
   kind: NoticeKind,
-  channel: NoticeChannel,
   preferences: NotificationPreferences = DEFAULT_PREFERENCES,
 ): boolean {
-  if (channel === 'in_app') return true;
   const rule = NOTICE_RULES[kind];
   if (rule === ALWAYS) return true;
   return preferences.email_enabled && preferences[rule];
 }
 
 /**
- * Answers "may we send this kind of message to this person by this channel?". Every sender
+ * Answers "may we send this kind of message to this person by email?". Every sender
  * of optional mail asks here; nothing else reads `notification_preferences` to decide.
  */
 @Injectable()
 export class NotificationPolicy extends PrismaRepository {
   /** `userId` is null for someone with no account (an outside guest): they get the defaults. */
-  async maySend(
-    kind: NoticeKind,
-    userId: string | null,
-    channel: NoticeChannel = 'email',
-  ): Promise<boolean> {
-    if (channel === 'in_app' || isTransactional(kind) || !userId) return allows(kind, channel);
-    return allows(kind, channel, (await this.saved([userId])).get(userId));
+  async maySend(kind: NoticeKind, userId: string | null): Promise<boolean> {
+    if (isTransactional(kind) || !userId) return allows(kind);
+    return allows(kind, (await this.saved([userId])).get(userId));
   }
 
   /** The same question for many people at once: those who may be sent it, in the order given. */
   async recipients<T extends { userId: string | null }>(
     kind: NoticeKind,
     people: readonly T[],
-    channel: NoticeChannel = 'email',
   ): Promise<T[]> {
-    if (channel === 'in_app' || isTransactional(kind)) return [...people];
+    if (isTransactional(kind)) return [...people];
     const ids = [...new Set(people.flatMap((person) => (person.userId ? [person.userId] : [])))];
     const saved = await this.saved(ids);
     return people.filter((person) =>
-      allows(kind, channel, person.userId ? saved.get(person.userId) : undefined),
+      allows(kind, person.userId ? saved.get(person.userId) : undefined),
     );
   }
 

@@ -4,8 +4,7 @@
  * What goes: the demo accounts (the exact addresses in `ALL_DEMO_EMAILS`), the seeded cohorts,
  * tracks, courses and application form (by their ids, which only the seed can have made), and
  * what cannot outlive them: anything made by a demo account or inside a seeded cohort or track
- * since (a meeting a demo tutor scheduled, a notification sent to the demo cohort, an attempt
- * a demo student made).
+ * since (a meeting a demo tutor scheduled, an attempt a demo student made).
  *
  * What stays: everything else. If a row that is not demo data still points at demo data (a
  * real student placed in a seeded cohort, a real application reviewed by the demo admin), the
@@ -178,11 +177,6 @@ async function erase(tx: Prisma.TransactionClient): Promise<RemoveResult> {
     where: { OR: [{ userId: { in: userIds } }, { email: { in: ALL_DEMO_EMAILS } }] },
   });
 
-  // Notifications (inbox copies go with them).
-  await tx.notification.deleteMany({
-    where: { OR: [{ createdById: { in: userIds } }, { cohortId: { in: cohortIds } }] },
-  });
-
   // Assessments: scores and attempts first, because an assessment cannot go while they exist.
   const assignmentIds = ids(
     await tx.assessmentAssignment.findMany({
@@ -242,7 +236,6 @@ async function erase(tx: Prisma.TransactionClient): Promise<RemoveResult> {
   const ofDemoEnrollment = {
     enrollment: { OR: [{ studentId: { in: studentIds } }, { courseId: { in: courseIds } }] },
   };
-  await tx.attendanceRecord.deleteMany({ where: ofDemoEnrollment });
   await tx.progressSnapshot.deleteMany({ where: ofDemoEnrollment });
   await tx.enrollment.deleteMany({ where: ofDemoEnrollment.enrollment });
   await tx.courseModule.deleteMany({ where: { courseId: { in: courseIds } } });
@@ -273,7 +266,7 @@ async function erase(tx: Prisma.TransactionClient): Promise<RemoveResult> {
   await tx.emailMessage.deleteMany({ where: { sentById: { in: userIds } } });
   await tx.emailTemplate.deleteMany({ where: { createdById: { in: userIds } } });
 
-  // The accounts: sessions, inbox copies and notification preferences go with them.
+  // The accounts: sessions and notification preferences go with them.
   await tx.profile.deleteMany({ where: { userId: { in: userIds } } });
   await tx.user.deleteMany({ where: { id: { in: userIds } } });
 

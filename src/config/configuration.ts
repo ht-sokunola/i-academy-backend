@@ -98,6 +98,12 @@ export const DEFAULT_AI_MODELS: Record<AiProvider, string> = {
   fake: '',
 };
 
+/**
+ * Used when `AI_FALLBACK_MODEL` is not set. Google's newest model is often overloaded for hours,
+ * and the one before it is not.
+ */
+const DEFAULT_AI_FALLBACKS: Partial<Record<AiProvider, string>> = { google: 'gemini-3.6-flash' };
+
 /** `azure openai` and `azure_openai` are accepted as spellings of `azure-openai`. */
 export const normaliseAiProvider = (value: string) =>
   value
@@ -117,7 +123,7 @@ export const assessmentConfig = registerAs('assessment', () => ({
     apiKey: process.env.AI_PROVIDER_KEY || process.env.ANTHROPIC_API_KEY || '',
     model: process.env.AI_MODEL || DEFAULT_AI_MODELS[aiProvider()],
     /** Tried when the model stays overloaded; a second deployment on Azure. Empty: none. */
-    fallbackModel: process.env.AI_FALLBACK_MODEL ?? '',
+    fallbackModel: process.env.AI_FALLBACK_MODEL || (DEFAULT_AI_FALLBACKS[aiProvider()] ?? ''),
     azure: {
       endpoint: process.env.AZURE_OPENAI_ENDPOINT ?? '',
       deployment: process.env.AZURE_OPENAI_DEPLOYMENT ?? '',
@@ -142,11 +148,17 @@ export const assessmentConfig = registerAs('assessment', () => ({
 }));
 
 export const documentsConfig = registerAs('documents', () => ({
+  /** `fake` reads nothing and needs no service; production refuses it. */
+  reader: process.env.DOCUMENT_READER as 'ocr' | 'fake',
+  ocr: { url: process.env.OCR_API_URL ?? '', apiKey: process.env.OCR_API_KEY ?? '' },
   /**
    * Read every application document the portal marks for a check (at upload and on "Run
-   * document verification") without an admin submitting each one.
+   * document verification") without an admin submitting each one. On by default once the OCR
+   * service is set up.
    */
-  autoVerify: process.env.DOCUMENT_VERIFICATION_AUTO === 'true',
+  autoVerify: process.env.DOCUMENT_VERIFICATION_AUTO
+    ? process.env.DOCUMENT_VERIFICATION_AUTO === 'true'
+    : Boolean(process.env.OCR_API_URL),
 }));
 
 export const notificationsConfig = registerAs('notifications', () => ({

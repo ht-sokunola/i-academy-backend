@@ -1,5 +1,5 @@
 import type { Outcome } from './documents.constants';
-import { type DocumentReading, normaliseLabel } from './reader/document-reader';
+import { type DocumentReading, normaliseLabel, SIGNED_FORMS } from './reader/document-reader';
 
 /** The person the document should belong to, from their application or profile. */
 export interface Subject {
@@ -23,14 +23,6 @@ export interface Assessment {
 
 /** Below this the reader's own doubt is enough to ask for a person. */
 export const MIN_CONFIDENCE = 0.7;
-
-/** Onboarding forms that mean nothing unsigned. */
-const SIGNED_FORMS = new Set([
-  'letter_of_recommendation',
-  'code_of_conduct',
-  'photo_media_consent',
-  'disclaimer_indemnity',
-]);
 
 /** Lower-case words of a name without accents or punctuation; single letters are dropped. */
 export function nameTokens(name: string): string[] {

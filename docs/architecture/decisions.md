@@ -333,6 +333,8 @@ _Not done._ Telling staff. These go to applicants only.
 
 ## 20. Notifications are an in-app inbox, fanned out in one statement
 
+**Withdrawn by decision 73**: notifications and the portal inbox are removed.
+
 _Context._ The portal's notification screens called an outside service that pushed to
 browsers. The portal never registered a service worker or a push subscription, so nothing
 it "sent" reached anyone, and the student notifications page rendered mock data.
@@ -376,6 +378,8 @@ provider's default model. Azure names its model by deployment, so it takes
 - Only one provider is active at a time; there is no automatic fallback from one to another.
 
 ## 22. Meetings live here, on the provider an admin chooses
+
+**Microsoft Teams is removed by decision 73**; the rest still holds.
 
 Meetings used to be Microsoft Teams meetings made by an outside service. They are now a module
 of this service, and an admin chooses where the call itself is created: Zoom, Google Meet or
@@ -444,6 +448,9 @@ when they change. No provider has been called with real credentials yet: the cli
 with a mocked `fetch` against the request and reply shapes in the providers' documentation.
 
 ## 23. Documents are read by the configured AI provider, behind one interface
+
+**The choice of reader is replaced by decision 72**: the OCR service reads every document and the
+AI provider none. The rules, the queue and the storage described here still hold.
 
 Uploaded documents (identity documents, certificates, signed onboarding forms) used to go to an
 outside OCR and verification service. Reading and checking them is now the `documents` module,
@@ -1331,3 +1338,41 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
 - `applicationEndAt` names the last day to apply. Applications stop when that day is over (UTC, as every cohort
   date is), not as it starts. `applicationsCloseAt` is the one place that says so, and the entry test must close
   after it.
+
+## 69. The old course register is gone
+
+- `attendance_records` was empty and unread (decision 28), so the table is dropped.
+
+## 70. Google falls back to the model before its newest
+
+- `gemini-3.8-flash` has answered 503 for long spells; `gemini-3.6-flash` did not. With
+  `AI_FALLBACK_MODEL` unset, Google now uses it once the retries on the main model run out.
+- A provider saved in Settings keeps exactly what was saved there, including no fallback.
+
+## 71. An attempt that ran out blocks only its own test
+
+- `entryTest.distributionId` on an application names the test the last attempt was made on. An
+  applicant whose time ran out can take a test given to them since.
+
+## 72. The OCR service reads every document, the AI provider none
+
+- The owner's decision, settling decision 23. `OcrDocumentReader` is the only real reader; the
+  Google, Claude and OpenAI readers are deleted, so no setting can send a document to them.
+- The service classifies the file first. An identity document then goes to `ID_VERIFICATION`;
+  anything else to `FORM_DATA_EXTRACTION` for its printed details, and a form that must be signed
+  to `SIGNING` as well. The person's name and the file's own name are not sent.
+- The identity check gives no score, so the classifier's confidence is used. A passport whose
+  machine-readable lines do not add up is capped at 0.5, which sends it to a person.
+- `OCR_API_URL` must be https in staging and production. Uploads are read automatically once it
+  is set (`DOCUMENT_VERIFICATION_AUTO=false` turns that off). Without it a person checks each one.
+
+## 73. Communication and Microsoft Teams are removed
+
+- The owner's decision. Gone: staff notifications, the portal inbox, bulk email and its
+  templates, and Teams as a meeting provider. The emails the service sends by itself (account,
+  application, session, assessment, certificate) are unaffected, and so are their switches.
+- Only staff notifications ever filled the inbox, so it went with them, along with the
+  `inbox_copy_emails` switch. `/notifications` now serves `preferences` only.
+- `email_templates` and `email_messages` stay, unused here, because the old API reads and writes
+  them on the same database. They go when it does.
+- A meeting once held on Teams keeps its join link and counts as having no provider.

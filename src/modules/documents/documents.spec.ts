@@ -1,291 +1,164 @@
-import type { AiSettings } from '../ai-provider/ai-provider.types';
 import { readableType } from './documents.service';
-import { ClaudeDocumentReader } from './reader/claude-document-reader';
-import {
-  DocumentReadError,
-  type DocumentReading,
-  type DocumentToRead,
-  parseReading,
-  userPrompt,
-} from './reader/document-reader';
+import type { DocumentReading, DocumentToRead } from './reader/document-reader';
 import { FakeDocumentReader } from './reader/fake-document-reader';
-import { GoogleDocumentReader } from './reader/google-document-reader';
-import { OpenAiDocumentReader } from './reader/openai-document-reader';
+import { OcrDocumentReader } from './reader/ocr-document-reader';
 import { assess, nameTokens } from './verification-rules';
 
-const PDF = Buffer.from('%PDF-1.7 sample');
 const pdf: DocumentToRead = {
-  bytes: PDF,
+  bytes: Buffer.from('%PDF-1.7 sample'),
   contentType: 'application/pdf',
   fileName: 'Ada_Obi_passport.pdf',
   expectedType: 'Passport',
 };
-const png: DocumentToRead = { ...pdf, bytes: Buffer.from('png'), contentType: 'image/png' };
-
-const found = {
-  document_type: 'passport',
-  confidence: 0.93,
-  legible: true,
-  signed: null,
-  full_name: 'OBI, Ada Ngozi',
-  date_of_birth: '1998-04-12',
-  document_number: 'A01234567',
-  issuing_body: 'Nigeria Immigration Service',
-  issue_date: '2024-02-01',
-  expiry_date: '2029-01-31',
-};
-
-const configFor = (ai: Record<string, unknown>) => ai as unknown as AiSettings;
-const TIMEOUT_MS = 1_000;
 
 const reply = (status: number, body: unknown) =>
-  ({
-    ok: status < 400,
-    status,
-    headers: new Headers(),
-    json: () => Promise.resolve(body),
-  }) as Response;
+  ({ ok: status < 400, status, json: () => Promise.resolve(body) }) as Response;
 
-type Sent = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const passport = {
+  documentType: 'PASSPORT',
+  fields: {
+    fullName: 'OBI, Ada  Ngozi',
+    dateOfBirth: '1998-04-12',
+    documentNumber: 'A01234567',
+    issueDate: '2024-02-01',
+    expiryDate: '2029-02-31',
+    issuingAuthority: 'Nigeria Immigration Service',
+  },
+  checks: { mrzValid: true },
+};
 
 describe('document readers', () => {
   const fetchMock = jest.fn<Promise<Response>, [string, RequestInit]>();
-  const sent = (): Sent => JSON.parse(fetchMock.mock.calls[0][1].body as string) as Sent;
+  const realFetch = global.fetch;
+  const reader = new OcrDocumentReader({ url: 'https://ocr.test/v1/ocr/', apiKey: 'test-key' });
+  /** What the service answers, by function. */
+  let answers: Record<string, unknown>;
+  const called = () => fetchMock.mock.calls.map(([url]) => url.split('/').pop());
+  const form = (call: number) => fetchMock.mock.calls[call][1].body as FormData;
+
   beforeEach(() => {
+    answers = {
+      DOCUMENT_CLASSIFICATION: { label: 'passport', confidence: 0.934 },
+      ID_VERIFICATION: passport,
+    };
     fetchMock.mockReset();
+    fetchMock.mockImplementation((url) =>
+      Promise.resolve(reply(200, { result: answers[url.split('/').pop() as string] })),
+    );
     global.fetch = fetchMock as unknown as typeof fetch;
   });
+  afterAll(() => {
+    global.fetch = realFetch;
+  });
 
-  it('reads a reply into a reading and drops anything that is not what it should be', () => {
-    const reading = parseReading(
-      JSON.stringify({
-        ...found,
-        document_type: 'Other',
-        confidence: 1.4,
-        date_of_birth: '12/04/1998',
-        expiry_date: '2029-02-31',
-        document_number: 42,
-      }),
-    );
-    expect(reading).toMatchObject({
-      documentType: null,
-      confidence: 1,
-      dateOfBirth: null,
-      expiryDate: null,
-      documentNumber: null,
+  it('has an identity document read by the identity check, dropping a date that is not real', async () => {
+    expect(await reader.read(pdf)).toEqual({
+      documentType: 'passport',
+      confidence: 0.93,
+      legible: true,
+      signed: null,
       fullName: 'OBI, Ada Ngozi',
+      dateOfBirth: '1998-04-12',
+      documentNumber: 'A01234567',
+      issuingBody: 'Nigeria Immigration Service',
+      issueDate: '2024-02-01',
+      expiryDate: null,
     });
-    expect(() => parseReading('not json')).toThrow(DocumentReadError);
-    expect(() => parseReading('{"fields": {}}')).toThrow(DocumentReadError);
+    expect(called()).toEqual(['DOCUMENT_CLASSIFICATION', 'ID_VERIFICATION']);
   });
 
-  it('tells the reader what was asked for without naming the person', () => {
-    const prompt = userPrompt(pdf);
-    expect(prompt).toContain('The person was asked to upload: passport.');
-    expect(prompt).not.toContain('Ada');
-  });
-
-  it('sends Gemini the file inline, with the key in a header', async () => {
-    fetchMock.mockResolvedValue(
-      reply(200, {
-        candidates: [
-          { finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(found) }] } },
-        ],
-      }),
-    );
-    const reader = new GoogleDocumentReader(
-      configFor({ provider: 'google', apiKey: 'test-key', model: 'gemini-test' }),
-      TIMEOUT_MS,
-    );
-
-    const reading = await reader.read(pdf);
-
-    expect(reading).toMatchObject({ documentType: 'passport', expiryDate: '2029-01-31' });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toContain('/models/gemini-test:generateContent');
-    expect(url).not.toContain('test-key');
-    expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe('test-key');
-    const body = sent();
-    expect(body.contents[0].parts[0].inline_data).toEqual({
-      mime_type: 'application/pdf',
-      data: PDF.toString('base64'),
-    });
-    expect(body.generationConfig.responseFormat.text.mimeType).toBe('APPLICATION_JSON');
-    expect(body.generationConfig.responseFormat.text.schema.required).toContain('expiry_date');
-  });
-
-  it('treats a blocked Gemini prompt as final and an empty answer as worth another try', async () => {
-    const reader = new GoogleDocumentReader(
-      configFor({ provider: 'google', apiKey: 'k', model: 'm' }),
-      TIMEOUT_MS,
-    );
-    fetchMock.mockResolvedValueOnce(reply(200, { promptFeedback: { blockReason: 'SAFETY' } }));
-    await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: false });
-    fetchMock.mockResolvedValueOnce(reply(200, { candidates: [{ finishReason: 'OTHER' }] }));
-    await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: true });
-  });
-
-  it('sends OpenAI a PDF as a file and an image as an image, unstored, with a strict schema', async () => {
-    const ok = reply(200, {
-      status: 'completed',
-      output: [
-        { type: 'reasoning' },
-        { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(found) }] },
-      ],
-    });
-    fetchMock.mockResolvedValue(ok);
-    const reader = new OpenAiDocumentReader(
-      configFor({ provider: 'openai', apiKey: 'test-key', model: 'gpt-test', azure: {} }),
-      TIMEOUT_MS,
-    );
-
-    expect(await reader.read(pdf)).toMatchObject({ documentNumber: 'A01234567' });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://api.openai.com/v1/responses');
-    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer test-key');
-    const body = sent();
-    expect(body.model).toBe('gpt-test');
-    expect(body.store).toBe(false);
-    expect(body.text.format).toMatchObject({ type: 'json_schema', strict: true });
-    expect(body.input[0].content[0]).toEqual({
-      type: 'input_file',
-      filename: 'document.pdf',
-      file_data: `data:application/pdf;base64,${PDF.toString('base64')}`,
-    });
-    // The upload's own name carries the person's name; it is not sent.
-    expect(init.body as string).not.toContain('Ada_Obi');
-
-    fetchMock.mockClear();
-    await reader.read(png);
-    expect(sent().input[0].content[0]).toEqual({
-      type: 'input_image',
-      image_url: `data:image/png;base64,${png.bytes.toString('base64')}`,
-    });
-  });
-
-  it('calls Azure OpenAI on the resource, with the deployment as the model', async () => {
-    fetchMock.mockResolvedValue(
-      reply(200, {
-        status: 'completed',
-        output: [
-          { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(found) }] },
-        ],
-      }),
-    );
-    const reader = new OpenAiDocumentReader(
-      configFor({
-        provider: 'azure-openai',
-        apiKey: 'azure-key',
-        model: '',
-        azure: {
-          endpoint: 'https://academy.openai.azure.com/',
-          deployment: 'docs',
-          apiVersion: '2024-10-21',
-        },
-      }),
-      TIMEOUT_MS,
-    );
-
+  it('sends the key in a header and nothing that names the person', async () => {
     await reader.read(pdf);
-
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://academy.openai.azure.com/openai/v1/responses');
-    expect((init.headers as Record<string, string>)['api-key']).toBe('azure-key');
-    expect(sent().model).toBe('docs');
-    expect(reader.name).toBe('azure-openai');
+    expect(url).toBe('https://ocr.test/v1/ocr/DOCUMENT_CLASSIFICATION');
+    expect((init.headers as Record<string, string>)['X-API-Key']).toBe('test-key');
+    expect(init.redirect).toBe('error');
+    for (const call of [0, 1]) {
+      const file = form(call).get('file') as File;
+      expect(file.name).toBe('document.pdf');
+      expect(file.type).toBe('application/pdf');
+      expect(Buffer.from(await file.arrayBuffer())).toEqual(pdf.bytes);
+      expect(form(call).get('args')).not.toMatch(/ada|obi/i);
+    }
   });
 
-  it('sorts OpenAI failures into final and worth another try, without echoing the reply', async () => {
-    const reader = new OpenAiDocumentReader(
-      configFor({ provider: 'openai', apiKey: 'k', model: 'm', azure: {} }),
-      TIMEOUT_MS,
-    );
-    fetchMock.mockResolvedValueOnce(reply(401, { error: { message: 'bad key sk-secret' } }));
-    const rejected = await reader.read(pdf).catch((err: unknown) => err as DocumentReadError);
-    expect(rejected).toMatchObject({ retryable: false });
-    expect((rejected as DocumentReadError).message).not.toContain('sk-secret');
-
-    fetchMock.mockResolvedValueOnce(reply(429, {}));
-    await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: true });
-    fetchMock.mockRejectedValueOnce(new Error('socket hang up'));
-    await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: true });
-
-    fetchMock.mockResolvedValueOnce(
-      reply(200, {
-        status: 'completed',
-        output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No.' }] }],
-      }),
-    );
-    await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: false });
-    fetchMock.mockResolvedValueOnce(
-      reply(200, { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }),
-    );
-    await expect(reader.read(pdf)).rejects.toMatchObject({ retryable: false });
+  it('asks for a person when a passport’s machine-readable lines do not add up', async () => {
+    answers.ID_VERIFICATION = { ...passport, checks: { mrzValid: false } };
+    expect((await reader.read(pdf)).confidence).toBe(0.5);
   });
 
-  describe('Claude', () => {
-    const message = (overrides: Record<string, unknown> = {}) =>
-      new Response(
-        JSON.stringify({
-          id: 'msg_1',
-          type: 'message',
-          role: 'assistant',
-          model: 'claude-test',
-          content: [{ type: 'text', text: JSON.stringify(found) }],
-          stop_reason: 'end_turn',
-          stop_sequence: null,
-          usage: { input_tokens: 10, output_tokens: 5 },
-          ...overrides,
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    const reader = () =>
-      new ClaudeDocumentReader(
-        configFor({ provider: 'anthropic', apiKey: 'test-key', model: 'claude-test' }),
-        TIMEOUT_MS,
-      );
-    /** The SDK may hand `fetch` a Request or a URL with init; read the body either way. */
-    const claudeBody = async (): Promise<Sent> => {
-      const [input, init] = fetchMock.mock.calls[0] as unknown as [Request | string, RequestInit];
-      const raw = init?.body ?? (await (input as Request).text());
-      return JSON.parse(raw as string) as Sent;
+  it('says so when something else was sent in place of an ID', async () => {
+    answers.DOCUMENT_CLASSIFICATION = { label: 'curriculum_vitae', confidence: 0.9 };
+    answers.ID_VERIFICATION = { documentType: 'AUTO', fields: {}, checks: {} };
+    const reading = await reader.read(pdf);
+    expect(reading).toMatchObject({ documentType: 'curriculum_vitae', legible: false });
+  });
+
+  it('checks a form for its signature and reads its printed details', async () => {
+    answers = {
+      DOCUMENT_CLASSIFICATION: { label: 'code_of_conduct', confidence: 0.88 },
+      FORM_DATA_EXTRACTION: { full_name: 'Ada Obi', issue_date: '12/04/2026' },
+      SIGNING: { fullyExecuted: false, blocks: [{ signed: true }, { signed: false }] },
     };
-
-    it('sends a PDF as a document block and an image as an image block, before the question', async () => {
-      fetchMock.mockResolvedValue(message());
-      expect(await reader().read(pdf)).toMatchObject({
-        documentType: 'passport',
-        confidence: 0.93,
-      });
-      const body = await claudeBody();
-      expect(body.model).toBe('claude-test');
-      expect(body.messages[0].content[0]).toEqual({
-        type: 'document',
-        source: { type: 'base64', media_type: 'application/pdf', data: PDF.toString('base64') },
-      });
-      expect(body.messages[0].content[1].type).toBe('text');
-      expect(body.output_config.format.type).toBe('json_schema');
-
-      fetchMock.mockReset();
-      fetchMock.mockResolvedValue(message());
-      await reader().read(png);
-      expect((await claudeBody()).messages[0].content[0]).toMatchObject({
-        type: 'image',
-        source: { type: 'base64', media_type: 'image/png' },
-      });
+    const form = { ...pdf, expectedType: 'code_of_conduct' };
+    expect(await reader.read(form)).toMatchObject({
+      documentType: 'code_of_conduct',
+      fullName: 'Ada Obi',
+      issueDate: null,
+      signed: false,
     });
+    answers.SIGNING = { fullyExecuted: false, blocks: [] };
+    expect((await reader.read(form)).signed).toBeNull();
+    answers.SIGNING = { fullyExecuted: true, blocks: [] };
+    expect((await reader.read(form)).signed).toBe(true);
+  });
 
-    it('treats a refusal and a rejected key as final', async () => {
-      fetchMock.mockResolvedValueOnce(message({ stop_reason: 'refusal', content: [] }));
-      await expect(reader().read(pdf)).rejects.toMatchObject({ retryable: false });
-      fetchMock.mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'x' } }),
-          { status: 401, headers: { 'content-type': 'application/json' } },
-        ),
-      );
-      await expect(reader().read(pdf)).rejects.toMatchObject({ retryable: false });
+  it('still reads a certificate when the details function is refused, and leaves signing alone', async () => {
+    answers.DOCUMENT_CLASSIFICATION = { label: 'unknown', confidence: 0.2 };
+    fetchMock.mockImplementation((url) =>
+      Promise.resolve(
+        url.endsWith('FORM_DATA_EXTRACTION')
+          ? reply(403, { error: { code: 'FORBIDDEN' } })
+          : reply(200, { result: answers.DOCUMENT_CLASSIFICATION }),
+      ),
+    );
+    expect(await reader.read({ ...pdf, expectedType: 'degree_certificate' })).toMatchObject({
+      documentType: null,
+      fullName: null,
+      legible: false,
+      signed: null,
     });
+    expect(called()).toEqual(['DOCUMENT_CLASSIFICATION', 'FORM_DATA_EXTRACTION']);
+  });
+
+  it('sorts failures into final and worth another try, without echoing the reply', async () => {
+    const fails = async (answer: Response | Error) => {
+      if (answer instanceof Error) fetchMock.mockRejectedValueOnce(answer);
+      else fetchMock.mockResolvedValueOnce(answer);
+      return (await reader.read(pdf).catch((err: unknown) => err)) as {
+        message: string;
+        retryable: boolean;
+      };
+    };
+    const secret = { error: { code: 'X', message: 'Ada Obi A01234567' } };
+    expect(await fails(reply(401, secret))).toMatchObject({ retryable: false });
+    expect(await fails(reply(400, secret))).toMatchObject({ retryable: false });
+    expect(await fails(reply(503, secret))).toMatchObject({ retryable: true });
+    expect(await fails(reply(400, { error: { retryable: true } }))).toMatchObject({
+      retryable: true,
+    });
+    expect(await fails(reply(200, { result: { label: 4 } }))).toMatchObject({ retryable: true });
+    const unreachable = await fails(new Error('connect to Ada Obi failed'));
+    expect(unreachable.retryable).toBe(true);
+    expect((await fails(reply(503, secret))).message + unreachable.message).not.toMatch(/Ada/);
+  });
+
+  it('sends nothing anywhere until the service is set up', async () => {
+    await expect(new OcrDocumentReader({ url: '', apiKey: '' }).read(pdf)).rejects.toMatchObject({
+      retryable: false,
+      message: 'The OCR service is not set up.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('never lets the fake reader produce a verified document', async () => {

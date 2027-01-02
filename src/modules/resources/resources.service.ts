@@ -5,6 +5,7 @@ import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-pr
 import { randomUUID } from 'node:crypto';
 import type { StorageConfig } from '../../config';
 import { ADMIN_ROLES } from '../../common/decorators/roles.decorator';
+import { sortedBy, type SortOrder } from '../../common/dto/sorting.dto';
 import { pagination } from '../../common/dto/pagination.dto';
 import { DomainError } from '../../common/errors/domain.error';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
@@ -38,6 +39,17 @@ type Reach = string[] | null;
 const resourceNotFound = () => DomainError.notFound('Resource not found');
 const json = (value: object | null | undefined) =>
   value === undefined ? undefined : (value ?? Prisma.JsonNull);
+
+const SORT: Record<
+  NonNullable<ListResourcesQueryDto['sort']>,
+  (order: SortOrder) => Prisma.ResourceOrderByWithRelationInput
+> = {
+  title: (title) => ({ title }),
+  type: (type) => ({ type }),
+  track: (name) => ({ track: { name } }),
+  isPublished: (isPublished) => ({ isPublished }),
+  createdAt: (createdAt) => ({ createdAt }),
+};
 
 @Injectable()
 export class ResourcesService extends PrismaRepository {
@@ -82,7 +94,11 @@ export class ResourcesService extends PrismaRepository {
       this.db.resource.findMany({
         where,
         include: resourceInclude,
-        orderBy: [{ position: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sortedBy(query, SORT, [
+          { position: 'asc' },
+          { createdAt: 'desc' },
+          { id: 'desc' },
+        ]),
         skip: query.skip,
         take: query.limit,
       }),

@@ -23,7 +23,6 @@ import { JwtAuthGuard } from './modules/auth/jwt-auth.guard';
 import { RolePermissionsModule } from './modules/role-permissions/role-permissions.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { DocumentsModule } from './modules/documents/documents.module';
-import { EmailTemplatesModule } from './modules/email-templates/email-templates.module';
 import { MeetingsModule } from './modules/meetings/meetings.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ReportsModule } from './modules/reports/reports.module';
@@ -55,7 +54,6 @@ import { UsersModule } from './modules/users/users.module';
     ApplicationFormsModule,
     ApplicationsModule,
     DashboardModule,
-    EmailTemplatesModule,
     MeetingsModule,
     NotificationsModule,
     ReportsModule,

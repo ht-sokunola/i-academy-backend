@@ -14,7 +14,6 @@ import {
   AssessmentSessionStatus,
   AssessmentStatus,
   AssessmentTargetType,
-  AttendanceStatus,
   CertificateStatus,
   CohortStatus,
   EnrollmentStatus,
@@ -66,8 +65,6 @@ import {
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 const SESSION_MINUTES = 90;
-/** Joining later than this counts as late (the attendance rules' default). */
-const LATE_AFTER_MINUTES = 10;
 const TERMS_VERSION = '1.0';
 
 export interface SeedOptions {
@@ -709,61 +706,6 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
   });
   tally.add('enrollments', onCourse.length, enrollments.count);
 
-  const attendanceRows: Prisma.AttendanceRecordCreateManyInput[] = verdicts.map((verdict) => {
-    const key = `${verdict.slug}:${verdict.email}`;
-    const late =
-      verdict.join !== null &&
-      verdict.join.getTime() - verdict.start.getTime() > LATE_AFTER_MINUTES * MINUTE;
-    const excused = verdict.join === null && demoChance(`excused:${key}`) < 0.25;
-    return {
-      id: demoId(`attendance:${key}`),
-      enrollmentId: enrollmentId(verdict.email),
-      sessionDate: verdict.start,
-      status: verdict.join
-        ? late
-          ? AttendanceStatus.LATE
-          : AttendanceStatus.PRESENT
-        : excused
-          ? AttendanceStatus.EXCUSED
-          : AttendanceStatus.ABSENT,
-      notes: excused ? 'Told the tutor in advance.' : null,
-      recordedAt: verdict.end,
-    };
-  });
-  for (const student of onCourse) {
-    const sessions: { key: string; date: Date; present: boolean }[] = [];
-    if (student.cohort === 'past') {
-      const total = student.status === StudentStatus.WITHDRAWN ? 4 : 6;
-      for (let index = 0; index < total; index++) {
-        sessions.push({
-          key: `past-${index}`,
-          date: at(-283 + index * 28),
-          present:
-            student.status === StudentStatus.WITHDRAWN
-              ? index < 2
-              : demoChance(`past:${student.n}:${index}`) >= 0.1,
-        });
-      }
-    } else if (student.status === StudentStatus.WITHDRAWN) {
-      sessions.push({ key: 'kick-off', date: at(-35), present: true });
-      sessions.push({ key: 'se-week-1', date: at(-28), present: false });
-    }
-    for (const session of sessions) {
-      attendanceRows.push({
-        id: demoId(`attendance:${session.key}:${student.email}`),
-        enrollmentId: enrollmentId(student.email),
-        sessionDate: session.date,
-        status: session.present ? AttendanceStatus.PRESENT : AttendanceStatus.ABSENT,
-        recordedAt: plus(session.date, SESSION_MINUTES),
-      });
-    }
-  }
-  const attendance = await tx.attendanceRecord.createMany({
-    data: attendanceRows,
-    skipDuplicates: true,
-  });
-  tally.add('attendance_records', attendanceRows.length, attendance.count);
-
   const progressRows: Prisma.ProgressSnapshotCreateManyInput[] = onCourse.flatMap((student) => {
     const start = cohortDates[student.cohort].start;
     const done =
@@ -1128,133 +1070,6 @@ async function write(tx: Prisma.TransactionClient, ctx: WriteContext): Promise<v
   );
   const resources = await tx.resource.createMany({ data: resourceRows, skipDuplicates: true });
   tally.add('resources', resourceRows.length, resources.count);
-
-  // ── Notifications ──────────────────────────────────────────────────────────
-
-  const cohortInbox = STUDENTS.filter((student) => student.cohort === 'current');
-  const teachersInbox = [staffOf('trainer'), staffOf('tutor'), staffOf('tutor2')];
-  const messages: {
-    key: string;
-    title: string;
-    message: string;
-    type: string;
-    priority: string;
-    sent: Date | null;
-    /** The share of the cohort that has read it; the first student has read only the welcome. */
-    read: number;
-    to: 'cohort' | 'teachers';
-  }[] = [
-    {
-      key: 'welcome',
-      title: 'Welcome to the programme',
-      message: 'Your timetable and track resources are now in the portal. See you at kick-off.',
-      type: 'announcement',
-      priority: 'normal',
-      sent: at(-40),
-      read: 0.8,
-      to: 'cohort',
-    },
-    {
-      key: 'test-open',
-      title: 'Mid-programme test is open',
-      message: 'Software Engineering students: the mid-programme test is open for the next week.',
-      type: 'info',
-      priority: 'high',
-      sent: at(-10),
-      read: 0.5,
-      to: 'cohort',
-    },
-    {
-      key: 'attendance',
-      title: 'Attendance reminder',
-      message:
-        'Attendance below 50% puts your place at risk. Speak to your tutor if you need help.',
-      type: 'warning',
-      priority: 'normal',
-      sent: at(-5),
-      read: 0.2,
-      to: 'cohort',
-    },
-    {
-      key: 'demo-day',
-      title: 'Demo day date confirmed',
-      message: 'Demo day will be held in the final week. Teams will be announced next week.',
-      type: 'announcement',
-      priority: 'normal',
-      sent: at(-1),
-      read: 0,
-      to: 'cohort',
-    },
-    {
-      key: 'mark-attendance',
-      title: 'Please mark last week’s attendance',
-      message: 'One finished session still has people without a mark. Please complete it.',
-      type: 'info',
-      priority: 'normal',
-      sent: at(-2),
-      read: 0,
-      to: 'teachers',
-    },
-    {
-      key: 'holiday-draft',
-      title: 'Holiday schedule',
-      message: 'Draft: sessions pause for the public holiday and resume the following Monday.',
-      type: 'info',
-      priority: 'low',
-      sent: null,
-      read: 0,
-      to: 'cohort',
-    },
-  ];
-  const notificationRows: Prisma.NotificationCreateManyInput[] = [];
-  const recipientRows: Prisma.NotificationRecipientCreateManyInput[] = [];
-  for (const item of messages) {
-    const id = demoId(`notification:${item.key}`);
-    const recipients =
-      item.to === 'cohort'
-        ? cohortInbox.map((student) => ({ userId: uid(student.email), n: student.n }))
-        : teachersInbox.map((person, index) => ({ userId: person.id, n: 100 + index }));
-    notificationRows.push({
-      id,
-      title: item.title,
-      message: item.message,
-      type: item.type,
-      priority: item.priority,
-      targetAll: false,
-      cohortId: item.to === 'cohort' ? cohortId('current') : null,
-      targetUserIds: item.to === 'teachers' ? recipients.map((person) => person.userId) : [],
-      totalRecipients: item.sent ? recipients.length : 0,
-      createdById: admin.id,
-      createdAt: item.sent ?? at(-1, 15),
-      sentAt: item.sent,
-    });
-    if (!item.sent) continue;
-    const sent = item.sent;
-    for (const person of recipients) {
-      const read =
-        person.n === 1
-          ? item.key === 'welcome'
-          : demoChance(`read:${item.key}:${person.n}`) < item.read;
-      recipientRows.push({
-        notificationId: id,
-        userId: person.userId,
-        deliveredAt: sent,
-        readAt: read
-          ? plus(sent, 30 + Math.floor(demoChance(`when:${item.key}:${person.n}`) * 600))
-          : null,
-      });
-    }
-  }
-  const notifications = await tx.notification.createMany({
-    data: notificationRows,
-    skipDuplicates: true,
-  });
-  tally.add('notifications', notificationRows.length, notifications.count);
-  const recipients = await tx.notificationRecipient.createMany({
-    data: recipientRows,
-    skipDuplicates: true,
-  });
-  tally.add('notification_recipients', recipientRows.length, recipients.count);
 
   // ── Certificates ───────────────────────────────────────────────────────────
 

@@ -22,7 +22,6 @@ const ALL_ON = {
   update_emails: true,
   reminder_emails: true,
   result_emails: true,
-  inbox_copy_emails: false,
 };
 
 /** The fake generator's answer key: question n has option `(n - 1) % 4` as its right answer. */

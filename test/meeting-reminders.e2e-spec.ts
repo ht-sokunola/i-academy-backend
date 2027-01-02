@@ -19,7 +19,6 @@ const ALL_ON = {
   update_emails: true,
   reminder_emails: true,
   result_emails: true,
-  inbox_copy_emails: false,
 };
 
 describe('Meeting reminders', () => {

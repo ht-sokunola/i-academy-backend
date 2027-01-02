@@ -24,7 +24,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail, PlainText } from '../../common/transformers';
-import { SortedPageQuery } from '../../common/dto/sorting.dto';
+import { SortedPageQuery, type SortOrder } from '../../common/dto/sorting.dto';
 import {
   AssessmentAssignmentStatus,
   AssessmentDistributionStatus,
@@ -132,7 +132,26 @@ export function listOf<K extends string, T, E extends object = object>(
   } & E;
 }
 
+const ASSESSMENT_SORTS = [
+  'course_type',
+  'difficulty',
+  'estimated_duration',
+  'question_type',
+  'num_questions',
+  'created_at',
+] as const;
+
 export class ListAssessmentsQueryDto extends LimitListQueryDto {
+  @ApiPropertyOptional({ enum: ASSESSMENT_SORTS, description: 'Newest first when left out' })
+  @IsOptional()
+  @IsIn(ASSESSMENT_SORTS)
+  sort?: (typeof ASSESSMENT_SORTS)[number];
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'asc' })
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  order: SortOrder = 'asc';
+
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) course_type?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(40) difficulty?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(40) question_type?: string;

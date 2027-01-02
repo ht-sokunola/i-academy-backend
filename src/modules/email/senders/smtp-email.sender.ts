@@ -31,7 +31,6 @@ export class SmtpEmailSender implements EmailSender {
         subject: message.email.subject,
         html: message.email.html,
         text: message.email.text,
-        attachments: message.email.attachments,
         messageId: `<${message.idempotencyKey}@i-academy>`,
         headers: { 'X-Entity-Ref-ID': message.idempotencyKey },
       })) as { messageId: string };

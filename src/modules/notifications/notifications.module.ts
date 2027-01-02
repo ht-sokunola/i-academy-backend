@@ -7,8 +7,8 @@ import { NotificationsService } from './notifications.service';
 import { StudentAssessmentNotices } from './student-assessment-notices.service';
 
 /**
- * The portal inbox, each person's preferences, the one rule that reads them
- * (`NotificationPolicy`) and the emails the worker sends on a timer.
+ * Each person's email preferences, the one rule that reads them (`NotificationPolicy`) and the
+ * emails the worker sends on a timer.
  */
 @Module({
   imports: [EmailModule],

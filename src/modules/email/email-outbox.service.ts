@@ -9,7 +9,7 @@ import type { SecurityConfig } from '../../config';
 import { CLOCK, Clock } from '../../core/clock/clock';
 import { EMAIL_DISPATCH_QUEUE, JOB_SEND_EMAIL } from '../../core/queue/queue.constants';
 import { EmailOutboxRepository } from './email-outbox.repository';
-import type { EmailPayload, EmailTemplateKey, StoredAttachment } from './email.types';
+import type { EmailPayload, EmailTemplateKey } from './email.types';
 
 export interface OutboxMessage {
   template: EmailTemplateKey;
@@ -18,9 +18,6 @@ export interface OutboxMessage {
   userId?: string | null;
   data: Record<string, string>;
   html?: Record<string, string>;
-  attachments?: StoredAttachment[];
-  /** The admin's bulk message this email belongs to, so its delivery is counted there. */
-  messageId?: string;
 }
 
 /**
@@ -66,7 +63,6 @@ export class EmailOutbox {
       toEmail: message.to,
       subject: message.subject.slice(0, 200),
       userId: message.userId ?? null,
-      messageId: message.messageId ?? null,
       payloadEnc: this.seal(message),
       queuedAt: this.clock.now(),
     });
@@ -103,7 +99,6 @@ export class EmailOutbox {
     const payload: EmailPayload = {
       data: message.data,
       html: message.html,
-      attachments: message.attachments,
     };
     return this.box.seal(JSON.stringify(payload));
   }

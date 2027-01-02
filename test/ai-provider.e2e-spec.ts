@@ -5,7 +5,6 @@ import type { AssessmentConfig } from '../src/config';
 import { Role } from '../src/generated/prisma/enums';
 import { AiCaller } from '../src/modules/ai-provider/ai-caller';
 import { AssessmentGenerationService } from '../src/modules/assessments/assessment-generation.service';
-import { DocumentReader } from '../src/modules/documents/reader/document-reader';
 import { WorkerModule } from '../src/worker.module';
 import {
   auth,
@@ -337,21 +336,6 @@ describe('AI provider settings', () => {
     expect(assessment.status).toBe('FAILED');
     expect(assessment.failureReason).toMatch(/busy right now\. Please try again/);
     expect(assessment.failureReason).not.toMatch(/503|gemini|internal detail|secret/i);
-  });
-
-  it('reads documents with the same choice and the same patience', async () => {
-    await save(google).expect(200);
-    statusOf = () => 429;
-    const reader = worker.get(DocumentReader, { strict: false });
-    await expect(
-      reader.read({
-        bytes: Buffer.from('%PDF-1.7'),
-        contentType: 'application/pdf',
-        fileName: 'x.pdf',
-        expectedType: null,
-      }),
-    ).rejects.toMatchObject({ retryable: false, message: expect.stringContaining('busy') });
-    expect(generations()).toHaveLength(4);
   });
 
   it('shows the provider really in force on the System page', async () => {

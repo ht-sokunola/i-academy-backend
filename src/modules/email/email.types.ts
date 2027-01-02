@@ -21,7 +21,6 @@ export const EMAIL_TEMPLATE_KEYS = [
   'meeting-reminder',
   'meeting-rescheduled',
   'meeting-scheduled',
-  'notification-copy',
   'onboarding-complete',
   'onboarding-received',
   'onboarding',
@@ -44,21 +43,12 @@ export interface EmailPayload {
   data: Record<string, string>;
   /** Values that are already safe HTML written by this service (never user input). */
   html?: Record<string, string>;
-  /** Files in private storage to attach when the email is sent. */
-  attachments?: StoredAttachment[];
-}
-
-export interface StoredAttachment {
-  key: string;
-  filename: string;
-  contentType: string;
 }
 
 export interface RenderedEmail {
   subject: string;
   html: string;
   text: string;
-  attachments?: { filename: string; content: Buffer; cid?: string; contentType: string }[];
 }
 
 /** Port for the email provider. Adapters: SMTP, log, in-memory. */

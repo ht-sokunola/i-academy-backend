@@ -300,10 +300,6 @@ describe('Students', () => {
       await session('2027-01-15', [[ada, null]]);
       await session('2027-01-16', [[ada, false]], { status: 'cancelled' });
       await session('2027-01-25', [[ada, false]]);
-      // The old course register is not read any more.
-      await ctx.prisma.attendanceRecord.create({
-        data: { enrollmentId, sessionDate: new Date('2027-01-12'), status: 'ABSENT' },
-      });
       await ctx.prisma.progressSnapshot.createMany({
         data: [
           { enrollmentId, milestone: 'Week 1', status: 'COMPLETED', score: 80 },

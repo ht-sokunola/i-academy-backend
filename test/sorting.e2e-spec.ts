@@ -1,5 +1,6 @@
 import request from 'supertest';
-import { CohortStatus, Role, TrackStatus } from '../src/generated/prisma/enums';
+import { newId } from '../src/common/utils/id.util';
+import { CohortStatus, ResourceType, Role, TrackStatus } from '../src/generated/prisma/enums';
 import {
   auth,
   createTestApp,
@@ -73,6 +74,38 @@ describe('Sorting lists', () => {
     expect(await names('/tracks?search=network&status=ARCHIVED')).toEqual(['Cloud']);
   });
 
+  it('sorts resources and assessments by the column asked for', async () => {
+    const { id: trackId } = await track('Cloud');
+    await ctx.prisma.resource.createMany({
+      data: ['Beta', 'Alpha'].map((title) => ({
+        title,
+        type: ResourceType.LINK,
+        url: 'https://example.com',
+        trackId,
+        createdById: superAdmin.id,
+      })),
+    });
+    await ctx.prisma.assessment.createMany({
+      data: [10, 20].map((numQuestions) => ({
+        id: newId(),
+        courseType: 'Cloud',
+        difficulty: 'beginner',
+        questionType: 'mixed',
+        focusAreas: [],
+        variant: 'track',
+        numQuestions,
+        estimatedDuration: 30,
+      })),
+    });
+    const resources = await get('/resources?sort=title').expect(200);
+    const titles = (resources.body as { data: Array<{ title: string }> }).data;
+    expect(titles.map((row) => row.title)).toEqual(['Alpha', 'Beta']);
+    const assessments = await get('/assessments?sort=num_questions&order=desc').expect(200);
+    const sizes = (assessments.body as { data: { assessments: Array<{ num_questions: number }> } })
+      .data.assessments;
+    expect(sizes.map((row) => row.num_questions)).toEqual([20, 10]);
+  });
+
   it.each([
     ['/cohorts', ['name', 'startDate', 'endDate', 'status', 'students', 'tracks']],
     ['/tracks', ['name', 'createdAt', 'status', 'tutors', 'cohorts']],
@@ -81,6 +114,20 @@ describe('Sorting lists', () => {
     ['/users', ['name', 'role', 'status', 'createdAt', 'lastLogin']],
     ['/students', ['name', 'studentNumber', 'cohort', 'track', 'status', 'enrollmentDate']],
     ['/applications', ['name', 'track', 'status', 'submittedAt']],
+    ['/certificates', ['recipientName', 'trackName', 'cohortName', 'serial', 'issuedAt', 'status']],
+    ['/resources', ['title', 'type', 'track', 'isPublished', 'createdAt']],
+    ['/meetings', ['title', 'start_time', 'organizer_name', 'participants']],
+    [
+      '/assessments',
+      [
+        'course_type',
+        'difficulty',
+        'estimated_duration',
+        'question_type',
+        'num_questions',
+        'created_at',
+      ],
+    ],
   ])('%s takes each of its columns in both directions, and no other', async (path, columns) => {
     for (const column of columns) {
       await get(`${path}?sort=${column}`).expect(200);

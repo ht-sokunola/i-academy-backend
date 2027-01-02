@@ -36,8 +36,6 @@ model User {
   sessions               AuthSession[]
   assessmentsCreated     Assessment[]
   assessmentAssignments  AssessmentAssignment[]
-  notificationsCreated   Notification[]
-  notificationsReceived  NotificationRecipient[]
   notificationPreference NotificationPreference?
   certificatesIssued     Certificate[]           @relation("CertificateIssuer")
   certificatesRevoked    Certificate[]           @relation("CertificateRevoker")
@@ -283,26 +281,12 @@ model Enrollment {
   completionDate DateTime?          @map("completion_date")
   createdAt      DateTime           @default(now()) @map("created_at")
   updatedAt      DateTime           @updatedAt @map("updated_at")
-  attendance     AttendanceRecord[]
   course         Course             @relation(fields: [courseId], references: [id])
   student        Student            @relation(fields: [studentId], references: [id])
   progress       ProgressSnapshot[]
 
   @@unique([studentId, courseId])
   @@map("enrollments")
-}
-
-model AttendanceRecord {
-  id           String           @id @default(uuid()) @db.Uuid
-  enrollmentId String           @map("enrollment_id") @db.Uuid
-  sessionDate  DateTime         @map("session_date")
-  status       AttendanceStatus @default(PRESENT)
-  notes        String?
-  recordedAt   DateTime         @default(now()) @map("recorded_at")
-  enrollment   Enrollment       @relation(fields: [enrollmentId], references: [id])
-
-  @@unique([enrollmentId, sessionDate])
-  @@map("attendance_records")
 }
 
 model ProgressSnapshot {
@@ -427,7 +411,6 @@ model Cohort {
   applicationNonceTokens  ApplicationNonceToken[]
   assessments             Assessment[]
   assessmentDistributions AssessmentDistribution[]
-  notifications           Notification[]
   certificates            Certificate[]
   taughtItems             CohortTaughtItem[]
 
@@ -603,6 +586,7 @@ enum EmailMessageStatus {
   FAILED
 }
 
+/// `email_templates` and `email_messages` are used only by the old API and go when it does.
 model EmailTemplate {
   id           String         @id @default(uuid()) @db.Uuid
   name         String
@@ -635,7 +619,6 @@ model EmailMessage {
   createdAt       DateTime           @default(now()) @map("created_at")
   template        EmailTemplate?     @relation("EmailMessageTemplate", fields: [templateId], references: [id])
   sentBy          User               @relation("EmailMessageSender", fields: [sentById], references: [id])
-  deliveries      EmailOutbox[]
 
   @@index([templateId])
   @@index([sentById])
@@ -712,7 +695,7 @@ enum EmailOutboxStatus {
 }
 
 /// Transactional email outbox: written in the same transaction as the change that causes the
-/// email, sent by the worker. `email_messages` above is the admin's bulk-message log, not this.
+/// email, sent by the worker. `email_messages` above belongs to the old API, not this.
 model EmailOutbox {
   id                String            @id @db.Uuid
   templateKey       String            @map("template_key") @db.VarChar(60)
@@ -728,13 +711,9 @@ model EmailOutbox {
   queuedAt          DateTime          @default(now()) @map("queued_at")
   sentAt            DateTime?         @map("sent_at")
   updatedAt         DateTime          @updatedAt @map("updated_at")
-  /// Set when this email is one of an admin's bulk message (`email_messages`).
-  messageId         String?           @map("message_id") @db.Uuid
-  message           EmailMessage?     @relation(fields: [messageId], references: [id], onDelete: SetNull)
 
   @@index([status, queuedAt])
   @@index([userId, queuedAt])
-  @@index([messageId])
   @@map("email_outbox")
 }
 
@@ -1019,64 +998,18 @@ enum ApplicationNoticeKind {
   ASSESSMENT_GRADED
 }
 
-/// A message staff write for people to read inside the portal. Sending it copies it into
-/// each recipient's inbox (`notification_recipients`).
-model Notification {
-  id              String    @id @db.Uuid
-  title           String    @db.VarChar(200)
-  message         String    @db.VarChar(2000)
-  type            String    @db.VarChar(20)
-  priority        String    @db.VarChar(10)
-  /// Who it is for: everyone the sender may reach, one cohort's students, or named people.
-  targetAll       Boolean   @default(false) @map("target_all")
-  cohortId        String?   @map("cohort_id") @db.Uuid
-  targetUserIds   String[]  @map("target_user_ids") @db.Uuid
-  actionUrl       String?   @map("action_url") @db.VarChar(500)
-  iconUrl         String?   @map("icon_url") @db.VarChar(500)
-  imageUrl        String?   @map("image_url") @db.VarChar(500)
-  expiresAt       DateTime? @map("expires_at")
-  totalRecipients Int       @default(0) @map("total_recipients")
-  createdById     String?   @map("created_by_id") @db.Uuid
-  createdAt       DateTime  @map("created_at")
-  sentAt          DateTime? @map("sent_at")
-
-  cohort     Cohort?                 @relation(fields: [cohortId], references: [id], onDelete: SetNull)
-  createdBy  User?                   @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  recipients NotificationRecipient[]
-
-  @@index([createdById, createdAt])
-  @@index([createdAt])
-  @@map("notifications")
-}
-
-model NotificationRecipient {
-  notificationId String    @map("notification_id") @db.Uuid
-  userId         String    @map("user_id") @db.Uuid
-  deliveredAt    DateTime  @map("delivered_at")
-  readAt         DateTime? @map("read_at")
-
-  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
-  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@id([notificationId, userId])
-  @@index([userId, deliveredAt])
-  @@map("notification_recipients")
-}
-
 /// Which optional emails a person gets; see NotificationPolicy for what each switch governs.
 model NotificationPreference {
-  userId          String   @id @map("user_id") @db.Uuid
+  userId         String   @id @map("user_id") @db.Uuid
   /// The master switch: off stops every optional email, whatever the others say.
-  emailEnabled    Boolean  @default(true) @map("email_enabled")
+  emailEnabled   Boolean  @default(true) @map("email_enabled")
   /// Updates about sessions and assessments (scheduled, changed, cancelled, opened, closed).
-  updateEmails    Boolean  @default(true) @map("update_emails")
+  updateEmails   Boolean  @default(true) @map("update_emails")
   /// Reminders: a session about to start, an assessment about to close.
-  reminderEmails  Boolean  @default(true) @map("reminder_emails")
+  reminderEmails Boolean  @default(true) @map("reminder_emails")
   /// The score once an assessment is marked.
-  resultEmails    Boolean  @default(true) @map("result_emails")
-  /// An email copy of notifications staff send to the portal inbox.
-  inboxCopyEmails Boolean  @default(false) @map("inbox_copy_emails")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  resultEmails   Boolean  @default(true) @map("result_emails")
+  updatedAt      DateTime @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1086,12 +1019,11 @@ model NotificationPreference {
 /// Which video service meetings are created on, and its sealed credentials. One row (id 1).
 model MeetingProviderSetting {
   id          Int      @id @default(1)
-  /// "zoom", "google_meet", "teams", or "none" until an admin chooses.
+  /// "zoom", "google_meet", or "none" until an admin chooses.
   provider    String   @default("none") @db.VarChar(20)
   /// Each provider's credentials as sealed JSON, kept so switching back needs no re-entry.
   zoom        String?
   googleMeet  String?  @map("google_meet")
-  teams       String?
   updatedById String?  @map("updated_by_id") @db.Uuid
   updatedAt   DateTime @map("updated_at")
 

@@ -16,7 +16,7 @@ import {
   ValidateIf,
   type ValidationOptions,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/dto/pagination.dto';
+import { SortedPageQuery } from '../../common/dto/sorting.dto';
 import { PlainText, Trim } from '../../common/transformers';
 import { MAX_BASE64_LENGTH, MAX_FILE_BYTES, MAX_FILE_LABEL } from '../../common/utils/upload.util';
 import { ResourceType } from '../../generated/prisma/enums';
@@ -80,7 +80,13 @@ const IsShallowMetadata = () => (target: object, propertyName: string) =>
     },
   });
 
-export class ListResourcesQueryDto extends PageQueryDto {
+export class ListResourcesQueryDto extends SortedPageQuery([
+  'title',
+  'type',
+  'track',
+  'isPublished',
+  'createdAt',
+]) {
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
 
   @ApiPropertyOptional({ enum: ResourceType, enumName: 'ResourceType' })
