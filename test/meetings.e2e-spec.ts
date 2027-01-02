@@ -42,11 +42,10 @@ describe('Meetings', () => {
   const api = () => request(ctx.http);
   const as = (user: TestUser) => auth(user.token);
   const zoom = { account_id: 'acc', client_id: 'cid', client_secret: 'zoom-secret' };
-  const teams = {
-    tenant_id: 'tenant',
-    client_id: 'cid',
-    client_secret: 'teams-secret',
-    organizer_user_id: 'organiser',
+  const meet = {
+    client_email: 'svc@project.iam.gserviceaccount.com',
+    private_key: 'meet-secret',
+    organizer_email: 'classes@example.com',
   };
   const choose = (body: Record<string, unknown>, user = superAdmin) =>
     api().put('/api/v1/meetings/provider').set(as(user)).send(body);
@@ -127,9 +126,9 @@ describe('Meetings', () => {
       await api().post('/api/v1/meetings/provider/test').set(as(admin)).expect(403);
 
       // Choosing a provider with nothing saved for it asks for its credentials.
-      const missing = await choose({ provider: 'teams' }).expect(400);
-      expect(missing.body).toMatchObject({ code: 'VALIDATION_FAILED', field: 'teams' });
-      await choose({ provider: 'skype' }).expect(400);
+      const missing = await choose({ provider: 'google_meet' }).expect(400);
+      expect(missing.body).toMatchObject({ code: 'VALIDATION_FAILED', field: 'google_meet' });
+      await choose({ provider: 'teams' }).expect(400);
 
       const refused = await choose({
         provider: 'zoom',
@@ -152,10 +151,10 @@ describe('Meetings', () => {
       expect(row.zoom).not.toContain('zoom-secret');
 
       // Switching keeps the other provider's credentials, so switching back needs nothing.
-      await choose({ provider: 'teams', teams }).expect(200);
+      await choose({ provider: 'google_meet', google_meet: meet }).expect(200);
       const back = await choose({ provider: 'zoom' }).expect(200);
       expect(back.body.data).toMatchObject({ provider: 'zoom' });
-      expect(back.body.data.providers.teams.configured).toBe(true);
+      expect(back.body.data.providers.google_meet.configured).toBe(true);
       const test = await api()
         .post('/api/v1/meetings/provider/test')
         .set(as(superAdmin))
@@ -849,7 +848,7 @@ describe('Meetings', () => {
       await choose({ provider: 'zoom', zoom }).expect(200);
       const meeting = await create(tutor);
       // The active provider changes; the meeting still belongs to Zoom.
-      await choose({ provider: 'teams', teams }).expect(200);
+      await choose({ provider: 'google_meet', google_meet: meet }).expect(200);
 
       await move(meeting.id, ada, later).expect(403);
       const bad = async (changes: Record<string, unknown>) =>

@@ -55,13 +55,12 @@ type ParticipantRow = MeetingRow['participants'][number];
 type Scope = 'all' | 'mine' | 'upcoming';
 
 const GLOBAL = GLOBAL_ATTENDANCE_SCOPE;
-const COLUMN = { zoom: 'zoom', google_meet: 'googleMeet', teams: 'teams' } as const;
-const LABEL = { zoom: 'Zoom', google_meet: 'Google Meet', teams: 'Microsoft Teams' } as const;
+const COLUMN = { zoom: 'zoom', google_meet: 'googleMeet' } as const;
+const LABEL = { zoom: 'Zoom', google_meet: 'Google Meet' } as const;
 /** The parts of each provider's setup that are safe to show back to an admin. */
 const VISIBLE: { [N in MeetingProviderName]: (keyof ProviderCredentials[N])[] } = {
   zoom: ['account_id', 'client_id'],
   google_meet: ['client_email', 'organizer_email'],
-  teams: ['tenant_id', 'client_id', 'organizer_user_id'],
 };
 
 export const DEFAULT_ATTENDANCE_SETTINGS = {
@@ -238,7 +237,7 @@ export class MeetingsService extends PrismaRepository {
     if (!name || !credentials) {
       throw DomainError.unprocessable(
         ErrorCode.MEETING_PROVIDER_NOT_SET,
-        'No meeting provider is set up yet. The super admin can choose Zoom, Google Meet or Microsoft Teams in meeting settings.',
+        'No meeting provider is set up yet. The super admin can choose Zoom or Google Meet in meeting settings.',
       );
     }
     return { name, client: this.providers.build(name, credentials) };
@@ -340,7 +339,6 @@ export class MeetingsService extends PrismaRepository {
       // Starting the call as host, and its passcode, are for whoever runs the meeting.
       host_url: runs ? meeting.hostUrl : null,
       passcode: meeting.passcode,
-      teams_meeting_id: meeting.provider === 'teams' ? meeting.providerMeetingId : '',
       dial_in_url: '',
       conference_id: '',
       organizer_id: meeting.organizerId,

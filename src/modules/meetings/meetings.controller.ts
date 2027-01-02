@@ -52,7 +52,7 @@ export class MeetingsController {
 
   @Roles(Role.SUPER_ADMIN)
   @Put('provider')
-  @ApiOperation({ summary: 'Choose Zoom, Google Meet or Teams, and save its credentials' })
+  @ApiOperation({ summary: 'Choose Zoom or Google Meet, and save its credentials' })
   saveProvider(@Body() dto: ProviderSettingsDto, @CurrentUser() user: AuthenticatedUser) {
     return this.meetings.saveProviderSettings(dto, user);
   }
@@ -264,7 +264,7 @@ export class MeetingsController {
   @Roles(...STAFF_ROLES)
   @Post(':id/attendance/sync')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Pull join and leave times from Zoom or Teams, then re-judge' })
+  @ApiOperation({ summary: 'Pull join and leave times from Zoom, then re-judge' })
   syncAttendance(@Param('id', ParseId) id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.meetings.syncAttendance(id, user);
   }

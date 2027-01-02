@@ -28,7 +28,7 @@ pnpm start:worker:dev          # worker: emails, assessment generation (second t
 
 For a local database only: accounts for every role, two cohorts, three tracks, 24 students,
 applications at each stage, meetings with attendance, an assessment with attempts, resources,
-notifications, the course records the reports read, and certificates for four of the five
+the course records the reports read, and certificates for four of the five
 graduates of the completed cohort (the fifth is left for trying out the issue screen).
 
 ```bash

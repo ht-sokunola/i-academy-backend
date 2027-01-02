@@ -1,4 +1,4 @@
-export const MEETING_PROVIDERS = ['zoom', 'google_meet', 'teams'] as const;
+export const MEETING_PROVIDERS = ['zoom', 'google_meet'] as const;
 export type MeetingProviderName = (typeof MEETING_PROVIDERS)[number];
 
 export interface ZoomCredentials {
@@ -13,17 +13,9 @@ export interface GoogleMeetCredentials {
   /** The Workspace user whose calendar holds the events. */
   organizer_email: string;
 }
-export interface TeamsCredentials {
-  tenant_id: string;
-  client_id: string;
-  client_secret: string;
-  /** The Entra object id of the user meetings are created for. */
-  organizer_user_id: string;
-}
 export interface ProviderCredentials {
   zoom: ZoomCredentials;
   google_meet: GoogleMeetCredentials;
-  teams: TeamsCredentials;
 }
 
 export interface NewCall {

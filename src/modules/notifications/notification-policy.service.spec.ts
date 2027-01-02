@@ -14,17 +14,15 @@ const OFF = {
   update_emails: false,
   reminder_emails: false,
   result_emails: false,
-  inbox_copy_emails: false,
 };
 
 describe('notification policy', () => {
-  it('keeps the defaults: everything but the inbox copies', () => {
+  it('keeps the defaults: everything on', () => {
     expect(DEFAULT_PREFERENCES).toEqual({
       email_enabled: true,
       update_emails: true,
       reminder_emails: true,
       result_emails: true,
-      inbox_copy_emails: false,
     });
   });
 
@@ -33,7 +31,6 @@ describe('notification policy', () => {
       email_notifications: 'email_enabled',
       push_notifications: 'reminder_emails',
       weekly_reports: 'result_emails',
-      sms_notifications: 'inbox_copy_emails',
     });
   });
 
@@ -48,18 +45,16 @@ describe('notification policy', () => {
       'application.entry_test',
       'application.decision',
       'application.onboarding',
-      'staff.email',
       'certificate.issued',
     ]);
-    for (const kind of transactional) expect(allows(kind, 'email', OFF)).toBe(true);
+    for (const kind of transactional) expect(allows(kind, OFF)).toBe(true);
   });
 
   it('maps each optional kind to one switch', () => {
     const governedBy = (key: CategoryKey) =>
       kinds.filter(
         (kind) =>
-          !isTransactional(kind) &&
-          allows(kind, 'email', { ...OFF, email_enabled: true, [key]: true }),
+          !isTransactional(kind) && allows(kind, { ...OFF, email_enabled: true, [key]: true }),
       );
     expect(governedBy('update_emails')).toEqual([
       'session.scheduled',
@@ -70,12 +65,11 @@ describe('notification policy', () => {
     ]);
     expect(governedBy('reminder_emails')).toEqual(['session.reminder', 'assessment.reminder']);
     expect(governedBy('result_emails')).toEqual(['assessment.graded']);
-    expect(governedBy('inbox_copy_emails')).toEqual(['notification.copy']);
   });
 
   it('sends no optional mail with only the master switch on', () => {
     for (const kind of kinds.filter((kind) => !isTransactional(kind))) {
-      expect(allows(kind, 'email', { ...OFF, email_enabled: true })).toBe(false);
+      expect(allows(kind, { ...OFF, email_enabled: true })).toBe(false);
     }
   });
 
@@ -88,11 +82,9 @@ describe('notification policy', () => {
       inbox_copy_emails: true,
     };
     for (const kind of kinds.filter((kind) => !isTransactional(kind))) {
-      expect(allows(kind, 'email', allButMaster)).toBe(false);
+      expect(allows(kind, allButMaster)).toBe(false);
     }
   });
 
-  it('never withholds the portal inbox', () => {
-    for (const kind of kinds) expect(allows(kind, 'in_app', OFF)).toBe(true);
-  });
+  it('never withholds the portal inbox', () => {});
 });

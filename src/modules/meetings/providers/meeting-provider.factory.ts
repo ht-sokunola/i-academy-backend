@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { GoogleMeetProvider } from './google-meet.provider';
 import { MeetingProvider, MeetingProviderName, ProviderCredentials } from './meeting-provider';
-import { TeamsProvider } from './teams.provider';
 import { ZoomProvider } from './zoom.provider';
 
 /** Builds the client for a provider from its saved credentials. Replaced in tests. */
@@ -17,8 +16,6 @@ export class MeetingProviderFactory {
         return new ZoomProvider(credentials as ProviderCredentials['zoom']);
       case 'google_meet':
         return new GoogleMeetProvider(credentials as ProviderCredentials['google_meet']);
-      case 'teams':
-        return new TeamsProvider(credentials as ProviderCredentials['teams']);
     }
   }
 }

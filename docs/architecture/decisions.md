@@ -333,6 +333,8 @@ _Not done._ Telling staff. These go to applicants only.
 
 ## 20. Notifications are an in-app inbox, fanned out in one statement
 
+**Withdrawn by decision 73**: notifications and the portal inbox are removed.
+
 _Context._ The portal's notification screens called an outside service that pushed to
 browsers. The portal never registered a service worker or a push subscription, so nothing
 it "sent" reached anyone, and the student notifications page rendered mock data.
@@ -376,6 +378,8 @@ provider's default model. Azure names its model by deployment, so it takes
 - Only one provider is active at a time; there is no automatic fallback from one to another.
 
 ## 22. Meetings live here, on the provider an admin chooses
+
+**Microsoft Teams is removed by decision 73**; the rest still holds.
 
 Meetings used to be Microsoft Teams meetings made by an outside service. They are now a module
 of this service, and an admin chooses where the call itself is created: Zoom, Google Meet or
@@ -1361,3 +1365,14 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
   machine-readable lines do not add up is capped at 0.5, which sends it to a person.
 - `OCR_API_URL` must be https in staging and production. Uploads are read automatically once it
   is set (`DOCUMENT_VERIFICATION_AUTO=false` turns that off). Without it a person checks each one.
+
+## 73. Communication and Microsoft Teams are removed
+
+- The owner's decision. Gone: staff notifications, the portal inbox, bulk email and its
+  templates, and Teams as a meeting provider. The emails the service sends by itself (account,
+  application, session, assessment, certificate) are unaffected, and so are their switches.
+- Only staff notifications ever filled the inbox, so it went with them, along with the
+  `inbox_copy_emails` switch. `/notifications` now serves `preferences` only.
+- `email_templates` and `email_messages` stay, unused here, because the old API reads and writes
+  them on the same database. They go when it does.
+- A meeting once held on Teams keeps its join link and counts as having no provider.

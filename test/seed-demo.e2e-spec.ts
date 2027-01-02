@@ -358,14 +358,9 @@ describe('seed-demo', () => {
     // The first stage counts every application to the cohort.
     expect(funnel[0].value).toBe(20);
 
-    // The student: their meetings, their inbox, and a test they have not sat yet.
+    // The student: their meetings, and a test they have not sat yet.
     const meetings = await api().get('/api/v1/meetings/me').set(auth(student));
     expect(meetings.status).toBe(200);
-    const inbox = await api().get('/api/v1/notifications/me').set(auth(student));
-    expect(inbox.status).toBe(200);
-    expect(JSON.stringify(inbox.body)).toContain('Welcome to the programme');
-    const unread = await api().get('/api/v1/notifications/me/unread-count').set(auth(student));
-    expect(JSON.stringify(unread.body)).toContain('"unread":3');
     const me = await api().get('/api/v1/auth/me').set(auth(student));
     expect(me.body.data).toMatchObject({ role: 'STUDENT', roleStatus: 'ENROLLED' });
   });

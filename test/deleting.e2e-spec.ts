@@ -202,20 +202,12 @@ describe('Deleting', () => {
       data: { status: TutorStatus.INVITED },
     });
 
-    const template = await ctx.prisma.notification.create({
-      data: {
-        id: id(9),
-        title: 'x',
-        message: 'x',
-        type: 'info',
-        priority: 'low',
-        createdById: person.id,
-        createdAt: new Date(),
-      },
+    const template = await ctx.prisma.emailTemplate.create({
+      data: { name: 'x', subject: 'x', body: 'x', createdById: person.id },
     });
     const kept = await remove(`/tutors/${row.id}`).expect(409);
-    expect(kept.body.message).toMatch(/has 1 notification\. Keep it inactive/);
-    await ctx.prisma.notification.delete({ where: { id: template.id } });
+    expect(kept.body.message).toMatch(/has 1 email template\. Keep it inactive/);
+    await ctx.prisma.emailTemplate.delete({ where: { id: template.id } });
 
     await remove(`/tutors/${row.id}`).expect(200);
     expect(await ctx.prisma.user.count({ where: { id: person.id } })).toBe(0);

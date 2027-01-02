@@ -42,13 +42,6 @@ class GoogleMeetCredentialsDto {
   @ApiProperty() @NormalizeEmail() @IsEmail() @MaxLength(320) organizer_email!: string;
 }
 
-class TeamsCredentialsDto {
-  @ApiProperty() @Trim() @IsString() @MinLength(1) @MaxLength(200) tenant_id!: string;
-  @ApiProperty() @Trim() @IsString() @MinLength(1) @MaxLength(200) client_id!: string;
-  @ApiProperty() @Trim() @IsString() @MinLength(1) @MaxLength(500) client_secret!: string;
-  @ApiProperty() @Trim() @IsString() @MinLength(1) @MaxLength(200) organizer_user_id!: string;
-}
-
 export class ProviderSettingsDto {
   @ApiProperty({ enum: MEETING_PROVIDERS })
   @IsIn(MEETING_PROVIDERS)
@@ -65,12 +58,6 @@ export class ProviderSettingsDto {
   @ValidateNested()
   @Type(() => GoogleMeetCredentialsDto)
   google_meet?: GoogleMeetCredentialsDto;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @ValidateNested()
-  @Type(() => TeamsCredentialsDto)
-  teams?: TeamsCredentialsDto;
 }
 
 // ── Meetings ─────────────────────────────────────────────────────────────────

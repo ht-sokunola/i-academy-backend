@@ -16,7 +16,7 @@ module. Update the status as modules land.
 | students          | `/api/v1/students`          | 18     | Ported                             |
 | tutors            | `/api/v1/tutors`            | 7      | Ported                             |
 | resources         | `/api/v1/resources`         | 6      | Ported                             |
-| email-templates   | `/api/v1/email-templates`   | 7      | Ported                             |
+| email-templates   | `/api/v1/email-templates`   | 7      | Ported, then removed (decision 73) |
 | dashboard         | `/api/v1/dashboard`         | 4      | Ported                             |
 | reports           | `/api/v1/reports`           | 1      | Ported                             |
 | api-keys          | `/api/v1/api-keys`          | 1      | **Not ported**: see below          |
@@ -24,14 +24,14 @@ module. Update the status as modules land.
 
 Next.js routes that move here too:
 
-| Next.js route                             | What it does                                        | Status                                                            |
-| ----------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------- |
-| `/api/proxy`                              | Relays browser calls to the API                     | Goes away at frontend cutover                                     |
-| `/api/external` (assessments)             | Relayed the assessment routes to an outside service | **Rebuilt here**: see below                                       |
-| `/api/external` (meetings, notifications) | Relayed to the same outside service                 | Rebuilt here: `/notifications`, `/meetings` (decisions 20 and 22) |
-| `/api/external` (document verification)   | Relayed to the same outside service                 | Rebuilt here: `/verification` (decision 23)                       |
-| `/api/ocr`                                | Document text extraction                            | No screen calls it. Reading is done by `/verification`            |
-| `/api/storage/download`                   | File downloads                                      | Replaced: every file the API lists comes with a signed link       |
+| Next.js route                             | What it does                                        | Status                                                                      |
+| ----------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------- |
+| `/api/proxy`                              | Relays browser calls to the API                     | Goes away at frontend cutover                                               |
+| `/api/external` (assessments)             | Relayed the assessment routes to an outside service | **Rebuilt here**: see below                                                 |
+| `/api/external` (meetings, notifications) | Relayed to the same outside service                 | `/meetings` rebuilt here (decision 22); notifications removed (decision 73) |
+| `/api/external` (document verification)   | Relayed to the same outside service                 | Rebuilt here: `/verification` (decision 23)                                 |
+| `/api/ocr`                                | Document text extraction                            | No screen calls it. Reading is done by `/verification`                      |
+| `/api/storage/download`                   | File downloads                                      | Replaced: every file the API lists comes with a signed link                 |
 
 ## Assessments: rebuilt in this service
 
@@ -684,3 +684,7 @@ signatureConfidence, typeMismatch, processedAt } | null` (the automatic reading)
 - **Locked edits** (decision 64): 409 naming the field from `PATCH /tracks/:id`, `/cohorts/:id`,
   `/application-forms/:id`, `/users/:id/role` and `PUT /assessments/distributions/:id` when the change
   reaches into records in use. `GET /tracks/:id` adds `locks` for signed-in callers.
+- **Removed** (decision 73): `/email-templates/**`, and every `/notifications` route except
+  `GET` and `PUT /notifications/preferences`. `inbox_copy_emails` (formerly `sms_notifications`),
+  the `teams` provider and `teams_meeting_id` are gone; sending either name or provider gives 400.
+- **Document reading** (decision 72): the OCR service reads every document. Routes are unchanged.
