@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { escapeHtml } from '../../common/utils/html.util';
+import { dropElements, dropTags, dropUnfinished } from '../../common/utils/sanitize.util';
 import {
   EMAIL_TEMPLATE_KEYS,
   type EmailPayload,
@@ -11,19 +12,26 @@ import {
 
 const PLACEHOLDER = /\{\{\s*\.(\w+)\s*\}\}/g;
 
-/** Readable plain-text alternative: drop head/style/script, turn links and breaks into text. */
+const ENTITIES: Record<string, string> = {
+  '&nbsp;': ' ',
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&copy;': '©',
+};
+
+/**
+ * Readable plain-text alternative: drop head/style/script, turn links and breaks into text.
+ * Entities are decoded last and once, so a reader sees exactly what a person typed.
+ */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(head|style|script)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)')
-    .replace(/<(br|\/p|\/div|\/h[1-6]|\/li|\/tr)\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+  const marked = dropElements(html, 'head|style|script')
+    .replace(/<a\b[^<>]*href="([^"<>]*)"[^<>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)')
+    .replace(/<(br|\/p|\/div|\/h[1-6]|\/li|\/tr)\s*\/?>/gi, '\n');
+  return dropUnfinished(dropTags(marked))
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39|copy);/g, (entity) => ENTITIES[entity])
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s*\n\s*/g, '\n\n')
     .trim();
