@@ -64,6 +64,7 @@ describe('environment validation', () => {
     for (const NODE_ENV of ['development', 'test']) {
       expect(check({ ...DEPLOYED, ...stand, NODE_ENV }).faults).toEqual([]);
     }
+    expect(check({ ...DEPLOYED, STORAGE_DRIVER: 'disk' }).faults).toEqual(['STORAGE_DRIVER']);
   });
 
   it('is satisfied by the placeholders the OpenAPI export runs on', () => {

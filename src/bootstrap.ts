@@ -7,6 +7,8 @@ import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import type { AppConfig } from './config';
 import { requestIdMiddleware } from './core/context/request-id.middleware';
+import { DiskObjectStorage, LOCAL_FILES_PATH } from './core/storage/disk-object-storage';
+import { ObjectStorage } from './core/storage/object-storage';
 
 export const API_PREFIX = 'api';
 export const UNPREFIXED_ROUTES = ['health/live', 'health/ready', '.well-known/jwks.json'];
@@ -33,7 +35,6 @@ const UPLOAD_ROUTES = [
   /^\/api\/v1\/applications\/[^/]+\/(onboarding\/)?documents$/,
   /^\/api\/v1\/(students|tutors)\/[^/]+\/(documents|id-card)$/,
   /^\/api\/v1\/resources\/upload$/,
-  /^\/api\/v1\/email-templates\/send$/,
 ];
 /** One 5 MB file as base64 (4 characters per 3 bytes) plus the other fields. */
 const UPLOAD_BODY_LIMIT = '7mb';
@@ -68,6 +69,8 @@ export function configureApp(app: NestExpressApplication): void {
     credentials: true,
     maxAge: 600,
   });
+  const storage = app.get(ObjectStorage);
+  if (storage instanceof DiskObjectStorage) app.use(LOCAL_FILES_PATH, storage.serve);
   // The portal sends files as base64 inside JSON, so upload routes get room for one 5 MB file.
   // Registered first: a body this parser has read is left alone by the stricter one below.
   app.use(UPLOAD_ROUTES, json({ limit: UPLOAD_BODY_LIMIT }));

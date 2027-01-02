@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { StorageConfig } from '../../config';
+import type { AppConfig, StorageConfig } from '../../config';
+import { DiskObjectStorage } from './disk-object-storage';
 import { MemoryObjectStorage } from './memory-object-storage';
 import { ObjectStorage } from './object-storage';
 import { S3ObjectStorage } from './s3-object-storage';
@@ -13,9 +14,12 @@ import { S3ObjectStorage } from './s3-object-storage';
       inject: [ConfigService],
       useFactory: (config: ConfigService): ObjectStorage => {
         const storage = config.getOrThrow<StorageConfig>('storage');
-        return storage.driver === 'memory'
-          ? new MemoryObjectStorage()
-          : new S3ObjectStorage(storage);
+        if (storage.driver === 'memory') return new MemoryObjectStorage();
+        if (storage.driver === 'disk') {
+          const { port } = config.getOrThrow<AppConfig>('app');
+          return new DiskObjectStorage(storage.directory, `http://localhost:${port}`);
+        }
+        return new S3ObjectStorage(storage);
       },
     },
   ],

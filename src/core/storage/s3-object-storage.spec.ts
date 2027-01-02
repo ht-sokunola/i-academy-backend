@@ -2,7 +2,13 @@ import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { StorageConfig } from '../../config';
 import { S3ObjectStorage } from './s3-object-storage';
 
-const config: StorageConfig = { driver: 's3', bucket: 'files', region: 'eu-west-1', endpoint: '' };
+const config: StorageConfig = {
+  driver: 's3',
+  directory: '',
+  bucket: 'files',
+  region: 'eu-west-1',
+  endpoint: '',
+};
 
 describe('S3ObjectStorage', () => {
   let sent: PutObjectCommand['input'][];
