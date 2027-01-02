@@ -263,9 +263,6 @@ async function erase(tx: Prisma.TransactionClient): Promise<RemoveResult> {
   await tx.tutorDocument.deleteMany({ where: { tutorId: { in: tutorIds } } });
   await tx.tutor.deleteMany({ where: { id: { in: tutorIds } } });
 
-  await tx.emailMessage.deleteMany({ where: { sentById: { in: userIds } } });
-  await tx.emailTemplate.deleteMany({ where: { createdById: { in: userIds } } });
-
   // The accounts: sessions and notification preferences go with them.
   await tx.profile.deleteMany({ where: { userId: { in: userIds } } });
   await tx.user.deleteMany({ where: { id: { in: userIds } } });

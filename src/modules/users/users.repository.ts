@@ -175,12 +175,9 @@ export class UsersRepository extends PrismaRepository {
       this.db.certificate.count({ where: { OR: [{ issuedById: id }, { revokedById: id }] } }),
       this.db.resource.count({ where: { createdById } }),
     ]);
-    const [meetings, assessments, templates, emails] = await Promise.all([
+    const [meetings, assessments] = await Promise.all([
       this.db.meeting.count({ where: { organizerId: id } }),
       this.db.assessment.count({ where: { createdById } }),
-      // Written by the old API; its tables go when it does.
-      this.db.emailTemplate.count({ where: { createdById } }),
-      this.db.emailMessage.count({ where: { sentById: id } }),
     ]);
     return [
       [students, 'student record', 'student records'],
@@ -191,8 +188,6 @@ export class UsersRepository extends PrismaRepository {
       [resources, 'resource', 'resources'],
       [meetings, 'session', 'sessions'],
       [assessments, 'assessment', 'assessments'],
-      [templates, 'email template', 'email templates'],
-      [emails, 'sent email', 'sent emails'],
     ];
   }
 

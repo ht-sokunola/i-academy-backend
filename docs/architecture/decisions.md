@@ -1373,8 +1373,8 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
   application, session, assessment, certificate) are unaffected, and so are their switches.
 - Only staff notifications ever filled the inbox, so it went with them, along with the
   `inbox_copy_emails` switch. `/notifications` now serves `preferences` only.
-- `email_templates` and `email_messages` stay, unused here, because the old API reads and writes
-  them on the same database. They go when it does.
+- `email_templates` and `email_messages` stayed while the old API used them. It is gone, and so
+  are they (decision 75).
 - A meeting once held on Teams keeps its join link and counts as having no provider.
 
 ## 74. Files can be kept in a local folder
@@ -1383,3 +1383,8 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
   API received, and no link to a file opened. `STORAGE_DRIVER=disk` keeps them in
   `STORAGE_DIRECTORY` (`.local-files`) and the API serves them on signed links that expire.
 - Staging and production still refuse anything but `s3`. Tests keep using `memory`.
+
+## 75. The old API's email tables are gone
+
+- Nothing read or wrote `email_templates` and `email_messages` once the old API was removed, and
+  there is no live data, so both tables and their two enum types are dropped.
