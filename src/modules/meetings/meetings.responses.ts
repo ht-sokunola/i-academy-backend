@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { NamedRefDto } from '../../common/dto/named-ref.dto';
 import { ATTENDANCE_MARKS, MEETING_STATUSES, type MeetingStatus } from './meetings.dto';
+import { MEETING_PROVIDERS, type MeetingProviderName } from './providers/meeting-provider';
 
 export class MyAttendanceDto {
   @ApiProperty({ enum: ATTENDANCE_MARKS }) status!: (typeof ATTENDANCE_MARKS)[number];
@@ -242,12 +243,12 @@ export class MeetingProvidersDto {
 
 /** Secrets are never sent back, only whether they are saved. */
 export class MeetingProviderSettingsDto {
-  @ApiProperty({ description: 'zoom, google_meet or none' }) provider!: string;
+  @ApiProperty({ enum: [...MEETING_PROVIDERS, 'none'] }) provider!: MeetingProviderName | 'none';
   @ApiProperty({ type: MeetingProvidersDto }) providers!: MeetingProvidersDto;
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) updated_at!: string | null;
 }
 
 export class MeetingProviderTestDto {
-  @ApiProperty() provider!: string;
+  @ApiProperty({ enum: MEETING_PROVIDERS }) provider!: MeetingProviderName;
   @ApiProperty() ok!: boolean;
 }

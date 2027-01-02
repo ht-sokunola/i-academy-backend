@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { AI_PROVIDERS, type AiProvider } from '../../config/configuration';
 
 export class AiProviderStateDto {
   @ApiProperty() label!: string;
@@ -29,7 +30,7 @@ export class AiProvidersDto {
 }
 
 export class AiEnvironmentDto {
-  @ApiProperty() provider!: string;
+  @ApiProperty({ enum: AI_PROVIDERS }) provider!: AiProvider;
   @ApiProperty() label!: string;
   @ApiProperty() model!: string;
   @ApiProperty() fallback_model!: string;
@@ -39,7 +40,7 @@ export class AiEnvironmentDto {
 export class AiProviderSettingsViewDto {
   @ApiProperty({ enum: ['saved', 'environment'], description: 'Which settings apply now' })
   source!: 'saved' | 'environment';
-  @ApiProperty() provider!: string;
+  @ApiProperty({ enum: AI_PROVIDERS }) provider!: AiProvider;
   @ApiProperty() model!: string;
   @ApiProperty() fallback_model!: string;
   @ApiProperty({
@@ -60,7 +61,7 @@ export class SavedAiProviderDto extends AiProviderSettingsViewDto {
 }
 
 export class AiProviderTestDto {
-  @ApiProperty() provider!: string;
+  @ApiProperty({ enum: AI_PROVIDERS }) provider!: AiProvider;
   @ApiProperty() model!: string;
   @ApiProperty() ok!: boolean;
 }

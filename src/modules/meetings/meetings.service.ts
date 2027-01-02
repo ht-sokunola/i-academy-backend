@@ -193,7 +193,7 @@ export class MeetingsService extends PrismaRepository {
       }),
     );
     return {
-      provider: row?.provider ?? 'none',
+      provider: (row?.provider as MeetingProviderName | undefined) ?? 'none',
       providers: states as unknown as MeetingProvidersDto,
       updated_at: row?.updatedAt.toISOString() ?? null,
     };

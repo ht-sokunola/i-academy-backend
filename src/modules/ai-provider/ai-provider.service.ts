@@ -7,6 +7,7 @@ import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { SecretBox } from '../../common/utils/crypto.util';
 import {
+  type AiProvider,
   type AssessmentConfig,
   DEFAULT_AI_MODELS,
   type SecurityConfig,
@@ -138,7 +139,7 @@ export class AiProviderService extends PrismaRepository {
     return {
       /** Which settings apply now. */
       source: row ? ('saved' as const) : ('environment' as const),
-      provider: row?.provider ?? environment.provider,
+      provider: (row?.provider as AiProvider | undefined) ?? environment.provider,
       model: problem ? '' : modelOf(active),
       fallback_model: problem ? '' : active.fallbackModel,
       /** Why the saved choice cannot be used, when it cannot. */
