@@ -18,6 +18,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import { Role, TutorStatus, UserStatus } from '../../generated/prisma/enums';
 import { documentFileName } from '../applications/document-names';
 import { UsersService } from '../users/users.service';
+import type { TutorDto } from './tutors.responses';
 import type {
   AvailabilitySlotDto,
   CreateTutorDto,
@@ -352,7 +353,7 @@ export class TutorsService extends PrismaRepository {
     return tutor;
   }
 
-  private async present(tutor: TutorRow) {
+  private async present(tutor: TutorRow): Promise<TutorDto> {
     const profile = tutor.user.profile;
     const specialties = Array.isArray(tutor.specialties)
       ? tutor.specialties.filter((item): item is string => typeof item === 'string')
