@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Post, Put } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -8,6 +8,11 @@ import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { Role } from '../../generated/prisma/enums';
 import { AiProviderSettingsDto } from './ai-provider.dto';
 import { AiProviderService } from './ai-provider.service';
+import {
+  AiProviderSettingsViewDto,
+  AiProviderTestDto,
+  SavedAiProviderDto,
+} from './ai-provider.responses';
 
 /** Each of these calls the provider, and a key is not something to be guessed at speed. */
 const CHECKING = { default: { limit: 10, ttl: 60_000 } };
@@ -24,7 +29,8 @@ export class AiProviderController {
 
   @Get()
   @ApiOperation({ summary: 'The AI provider in force and what is saved for each. Never a key.' })
-  settings() {
+  @ApiOkResponse({ type: AiProviderSettingsViewDto })
+  settings(): Promise<AiProviderSettingsViewDto> {
     return this.ai.settings();
   }
 
@@ -32,7 +38,11 @@ export class AiProviderController {
   @RequestTimeout(CHECK_ROUTE_MS)
   @Put()
   @ApiOperation({ summary: 'Choose Google, Anthropic, OpenAI or Azure OpenAI, and save its setup' })
-  save(@Body() dto: AiProviderSettingsDto, @CurrentUser() user: AuthenticatedUser) {
+  @ApiOkResponse({ type: SavedAiProviderDto })
+  save(
+    @Body() dto: AiProviderSettingsDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<SavedAiProviderDto> {
     return this.ai.save(dto, user);
   }
 
@@ -41,7 +51,8 @@ export class AiProviderController {
   @ApiOperation({
     summary: 'Forget what is saved, keys included, and use the environment settings',
   })
-  clear() {
+  @ApiOkResponse({ type: AiProviderSettingsViewDto })
+  clear(): Promise<AiProviderSettingsViewDto> {
     return this.ai.clear();
   }
 
@@ -50,7 +61,8 @@ export class AiProviderController {
   @Post('test')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Check the provider in force still accepts its key and model' })
-  test() {
+  @ApiOkResponse({ type: AiProviderTestDto })
+  test(): Promise<AiProviderTestDto> {
     return this.ai.test();
   }
 }

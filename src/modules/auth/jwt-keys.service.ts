@@ -1,9 +1,11 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createPrivateKey, createPublicKey, JsonWebKey, KeyObject } from 'node:crypto';
+import { createPrivateKey, createPublicKey, KeyObject } from 'node:crypto';
 import type { AuthConfig } from '../../config';
+import type { JwkDto, JwksDto } from './dto/jwks.dto';
 
-type Jwk = JsonWebKey & { kid: string; alg: string; use: string };
+/** Every key here is an EC P-256 one (see `assertEs256`), so these are always present. */
+type EcPublicKey = Pick<JwkDto, 'kty' | 'crv' | 'x' | 'y'>;
 
 /**
  * ES256 signing keys. The public half is served as JWKS so the Next.js middleware can
@@ -15,7 +17,7 @@ type Jwk = JsonWebKey & { kid: string; alg: string; use: string };
 export class JwtKeysService implements OnModuleInit {
   private readonly auth: AuthConfig;
   private readonly verificationKeys = new Map<string, string>();
-  private jwks!: { keys: Jwk[] };
+  private jwks!: JwksDto;
 
   constructor(config: ConfigService) {
     this.auth = config.getOrThrow<AuthConfig>('auth');
@@ -41,7 +43,12 @@ export class JwtKeysService implements OnModuleInit {
     this.jwks = { keys: [] };
     for (const [kid, key] of keys) {
       this.verificationKeys.set(kid, key.export({ format: 'pem', type: 'spki' }) as string);
-      this.jwks.keys.push({ ...key.export({ format: 'jwk' }), kid, alg: 'ES256', use: 'sig' });
+      this.jwks.keys.push({
+        ...(key.export({ format: 'jwk' }) as EcPublicKey),
+        kid,
+        alg: 'ES256',
+        use: 'sig',
+      });
     }
   }
 
@@ -50,7 +57,7 @@ export class JwtKeysService implements OnModuleInit {
     return this.verificationKeys.get(kid ?? this.auth.keyId) ?? null;
   }
 
-  getJwks(): { keys: Jwk[] } {
+  getJwks(): JwksDto {
     return this.jwks;
   }
 }
