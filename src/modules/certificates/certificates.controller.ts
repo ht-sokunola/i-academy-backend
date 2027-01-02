@@ -31,6 +31,7 @@ import {
 } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   BulkIssueCertificatesDto,
@@ -44,6 +45,7 @@ import {
   VerifiedCertificateDto,
 } from './certificates.dto';
 import { CertificatesService } from './certificates.service';
+import { CertificateListExtrasDto } from './certificates.dto';
 
 /** Anyone may check a certificate without an account, so checking is rate limited per address. */
 const VERIFYING = { default: { limit: 30, ttl: 60_000 } };
@@ -66,6 +68,7 @@ export class CertificatesController {
     summary:
       'List certificates, with a count per status. Trainers and tutors see their tracks only.',
   })
+  @ApiPagedResponse(CertificateDto, CertificateListExtrasDto)
   async list(@Query() query: ListCertificatesQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const result = await this.certificates.list(query, user);
     return paged(result.certificates, result.pagination, { stats: result.stats });

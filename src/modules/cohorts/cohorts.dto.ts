@@ -273,24 +273,30 @@ export class UpdateCohortDto {
   @IsEnum(CohortStatus)
   status?: CohortStatus;
 
-  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'null detaches the form' })
+  @ApiPropertyOptional({
+    type: String,
+    format: 'uuid',
+    nullable: true,
+    description: 'null detaches the form',
+  })
   @ValidateIf((_, value) => value !== undefined && value !== null)
   @IsUUID()
   applicationFormId?: string | null;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: Date, format: 'date-time', nullable: true })
   @IsOptional()
   @Type(() => Date)
   @IsDate()
   applicationStartAt?: Date | null;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: Date, format: 'date-time', nullable: true })
   @IsOptional()
   @Type(() => Date)
   @IsDate()
   applicationEndAt?: Date | null;
 
   @ApiPropertyOptional({
+    type: Date,
     format: 'date-time',
     nullable: true,
     description: 'When the entry tests open. Required to open applications',
@@ -301,6 +307,7 @@ export class UpdateCohortDto {
   entryTestStartAt?: Date | null;
 
   @ApiPropertyOptional({
+    type: Date,
     format: 'date-time',
     nullable: true,
     description: 'When the entry tests close: after applications do',

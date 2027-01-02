@@ -24,6 +24,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { ADMIN_ROLES, Roles, STAFF_ROLES } from '../../common/decorators/roles.decorator';
 import { paged } from '../../common/interceptors/response-envelope.interceptor';
 import { ParseId } from '../../common/pipes/parse-id.pipe';
+import { ApiNullResponse, ApiPagedResponse } from '../../common/openapi/responses';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   CloseExpiredDto,
@@ -37,6 +38,7 @@ import {
 } from './cohorts.dto';
 import { CohortsService } from './cohorts.service';
 import { SyllabusProgressService } from './syllabus-progress.service';
+import { StudentSummaryDto } from '../students/students.responses';
 
 @ApiTags('cohorts')
 @ApiBearerAuth()
@@ -51,7 +53,7 @@ export class CohortsController {
   @Roles(...STAFF_ROLES)
   @Get()
   @ApiOperation({ summary: 'List cohorts. Trainers and tutors see the ones they teach in.' })
-  @ApiOkResponse({ type: [CohortDto] })
+  @ApiPagedResponse(CohortDto)
   async list(@Query() query: ListCohortsQueryDto, @CurrentUser() user: AuthenticatedUser) {
     const result = await this.cohorts.list(query, user);
     return paged(result.cohorts, result.pagination);
@@ -80,6 +82,7 @@ export class CohortsController {
   @Roles(...STAFF_ROLES)
   @Get(':id/students')
   @ApiOperation({ summary: 'The students of a cohort, for its staff' })
+  @ApiPagedResponse(StudentSummaryDto)
   async students(
     @Param('id', ParseId) id: string,
     @Query() query: ListCohortStudentsQueryDto,
@@ -145,6 +148,7 @@ export class CohortsController {
     summary:
       'Delete a cohort for good. Refused (409) while it is active, taking applications or in use.',
   })
+  @ApiNullResponse('Deleted')
   async remove(@Param('id', ParseId) id: string): Promise<null> {
     await this.cohorts.remove(id);
     return null;

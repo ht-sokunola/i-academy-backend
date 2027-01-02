@@ -128,7 +128,10 @@ export class CreateStudentDto {
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() cohortId?: string;
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
   @ApiPropertyOptional() @IsOptional() @Type(() => Date) @IsDate() graduationDate?: Date;
-  @ApiPropertyOptional({ type: Object }) @IsOptional() @IsObject() extras?: Record<string, unknown>;
+  @ApiPropertyOptional({ type: 'object', additionalProperties: true })
+  @IsOptional()
+  @IsObject()
+  extras?: Record<string, unknown>;
 
   @ApiPropertyOptional({ type: [StudentContactDto] })
   @IsOptional()
@@ -157,14 +160,14 @@ export class UpdateStudentDto {
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() cohortId?: string;
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() trackId?: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: Date, nullable: true })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @Type(() => Date)
   @IsDate()
   graduationDate?: Date | null;
 
-  @ApiPropertyOptional({ type: Object, nullable: true })
+  @ApiPropertyOptional({ type: 'object', additionalProperties: true, nullable: true })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsObject()
@@ -228,7 +231,11 @@ export class UploadStudentDocumentDto {
   @MaxLength(MAX_BASE64_LENGTH + 200, { message: `The file is larger than ${MAX_FILE_LABEL}.` })
   base64Data!: string;
 
-  @ApiPropertyOptional({ type: Object, description: '`type` names the kind of document' })
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: '`type` names the kind of document',
+  })
   @IsOptional()
   @IsObject()
   metadata?: Record<string, string>;
@@ -280,7 +287,7 @@ export class CreateProgressDto {
   @Max(100)
   score?: number;
 
-  @ApiPropertyOptional({ type: Object })
+  @ApiPropertyOptional({ type: 'object', additionalProperties: true })
   @IsOptional()
   @IsObject()
   metadata?: Record<string, unknown>;
@@ -292,7 +299,7 @@ export class UpdateProgressDto {
   @IsEnum(ProgressStatus)
   status?: ProgressStatus;
 
-  @ApiPropertyOptional({ minimum: 0, maximum: 100, nullable: true })
+  @ApiPropertyOptional({ type: Number, minimum: 0, maximum: 100, nullable: true })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsNumber()
@@ -300,16 +307,21 @@ export class UpdateProgressDto {
   @Max(100)
   score?: number | null;
 
-  @ApiPropertyOptional({ type: Object })
+  @ApiPropertyOptional({ type: 'object', additionalProperties: true })
   @IsOptional()
   @IsObject()
   metadata?: Record<string, unknown>;
 }
 
+export class ImportErrorDto {
+  @ApiProperty() email!: string;
+  @ApiProperty() reason!: string;
+}
+
 export class ImportResultDto {
   @ApiProperty() created!: number;
   @ApiProperty() skipped!: number;
-  @ApiProperty({ type: [Object] }) errors!: { email: string; reason: string }[];
+  @ApiProperty({ type: [ImportErrorDto] }) errors!: ImportErrorDto[];
 }
 
 export class IdCardDto {

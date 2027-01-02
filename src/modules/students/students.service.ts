@@ -23,12 +23,14 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
 import { ApplicationStatus, Role, StudentStatus, UserStatus } from '../../generated/prisma/enums';
+import type { ReviewStatus } from '../applications/applications.dto';
 import { documentFileName } from '../applications/document-names';
 import { checkEnrolment, enrolmentBlockedMessage } from '../applications/onboarding-documents';
 import { isAssessmentEligible } from '../assessments/eligibility';
 import { SessionsService } from '../assessments/sessions.service';
 import { NO_PASSWORD } from '../identity/password-hasher.service';
 import { MeetingAttendance } from '../meetings/meeting-attendance.service';
+import type { StudentDto } from './students.responses';
 import { AtRiskService } from './at-risk.service';
 import { StudentAccess, type StudentRelation, taughtBy } from './student-access.service';
 import { StudentMailer } from './student-mailer.service';
@@ -185,13 +187,13 @@ export class StudentsService extends PrismaRepository {
   }
 
   /** Identity documents go to the student and to admins, not to their teachers. */
-  private async detail(id: string, relation: StudentRelation) {
+  private async detail(id: string, relation: StudentRelation): Promise<StudentDto> {
     const row = await this.db.student.findUniqueOrThrow({ where: { id }, include: detailInclude });
     const application = relation === 'teacher' ? null : await this.applicationOf(row);
     return {
       ...(await this.summary.present(row)),
       graduationDate: row.graduationDate?.toISOString() ?? null,
-      extras: row.extras ?? null,
+      extras: row.extras as Record<string, unknown> | null,
       // The application this student came from, for admins and the student. Teachers see the
       // student, not their application.
       applicationId: relation === 'teacher' ? null : row.applicationId,
@@ -228,7 +230,7 @@ export class StudentsService extends PrismaRepository {
             documentType: expectedTypeOf(doc),
             uploadedAt: doc.uploadedAt.toISOString(),
             url: await this.storage.signedUrl(doc.fileKey, DOCUMENT_URL_TTL_SECONDS),
-            reviewStatus: doc.reviewStatus,
+            reviewStatus: doc.reviewStatus as ReviewStatus | null,
             reviewedAt: doc.reviewedAt?.toISOString() ?? null,
             rejectionReason: doc.rejectionReason,
             automaticCheckStatus: doc.ocrStatus,
@@ -673,7 +675,7 @@ export class StudentsService extends PrismaRepository {
           // Null for a file an admin attached to the application: it is not reviewed.
           review: doc.reviewStatus
             ? {
-                status: doc.reviewStatus,
+                status: doc.reviewStatus as ReviewStatus,
                 reviewedAt: doc.reviewedAt?.toISOString() ?? null,
                 rejectionReason: doc.rejectionReason,
               }

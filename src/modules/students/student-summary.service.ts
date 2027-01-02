@@ -8,6 +8,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { DOCUMENT_URL_TTL_SECONDS, ObjectStorage } from '../../core/storage/object-storage';
 import type { Prisma } from '../../generated/prisma/client';
 import { EnrollmentStatus } from '../../generated/prisma/enums';
+import type { StudentSummaryDto } from './students.responses';
 import type { ListStudentsQueryDto } from './students.dto';
 
 export const studentSummaryInclude = {
@@ -140,7 +141,7 @@ export class StudentSummaryService extends PrismaRepository {
     return new Map(applications.map((a) => [a.applicantEmail, a]));
   }
 
-  async present(student: StudentRow, fallback?: Names) {
+  async present(student: StudentRow, fallback?: Names): Promise<StudentSummaryDto> {
     const { user } = student;
     const profile = user.profile;
     return {
