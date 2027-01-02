@@ -1,11 +1,14 @@
 const DANGEROUS = 'script|iframe|object|embed|link|style|svg|math|form';
-const DANGEROUS_TAG = new RegExp(`<\\s*(?:(/)\\s*)?(${DANGEROUS})\\b[^<>]*>`, 'gi');
 const DANGEROUS_NAME = new RegExp(`(?:${DANGEROUS})\\b`, 'iy');
 const MAX_PASSES = 5;
 
-/** Removes dangerous elements with their content; one that is never closed loses only its tag. */
-function dropDangerous(value: string): string {
-  const tags = [...value.matchAll(DANGEROUS_TAG)].map((match) => ({
+/**
+ * Removes the named elements (`script|style`) with their content; one that is never closed loses
+ * only its tag.
+ */
+export function dropElements(value: string, names: string): string {
+  const pattern = new RegExp(`<\\s*(?:(/)\\s*)?(${names})\\b[^<>]*>`, 'gi');
+  const tags = [...value.matchAll(pattern)].map((match) => ({
     name: match[2].toLowerCase(),
     closing: match[1] !== undefined,
     start: match.index,
@@ -31,7 +34,7 @@ function dropDangerous(value: string): string {
 }
 
 /** Removes tags, again while removing one completes another. */
-function dropTags(value: string): string {
+export function dropTags(value: string): string {
   let text = value;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const before = text;
@@ -42,7 +45,7 @@ function dropTags(value: string): string {
 }
 
 /** Removes every bracket in front of a dangerous name, for tags that were never finished. */
-function dropUnfinished(value: string): string {
+export function dropUnfinished(value: string): string {
   return value.replace(/<[<\s/]*/g, (run: string, offset: number) => {
     DANGEROUS_NAME.lastIndex = offset + run.length;
     return DANGEROUS_NAME.test(value) ? run.replace(/[</]/g, '') : run;
@@ -62,7 +65,7 @@ export function stripHtml(value: string): string {
   let text = value;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     const before = text;
-    text = dropTags(dropDangerous(text)).replace(/&#x?[0-9a-f]+;?/gi, '');
+    text = dropTags(dropElements(text, DANGEROUS)).replace(/&#x?[0-9a-f]+;?/gi, '');
     if (text === before) break;
   }
   return dropUnfinished(text)

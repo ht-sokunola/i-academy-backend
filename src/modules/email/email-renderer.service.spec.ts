@@ -233,4 +233,25 @@ describe('htmlToText', () => {
       'Fish & chips\nNext',
     );
   });
+
+  it('decodes each entity once, so typed entities stay as typed', () => {
+    expect(htmlToText('<p>&amp;lt;b&amp;gt; &lt;ok&gt; &copy; 2027</p>')).toBe(
+      '&lt;b&gt; <ok> © 2027',
+    );
+  });
+
+  it('turns links into text with their address', () => {
+    expect(htmlToText('<a class="x" href="https://a.example/?a=1&amp;b=2"><b>Open</b></a>')).toBe(
+      'Open (https://a.example/?a=1&b=2)',
+    );
+  });
+
+  it.each([
+    '<scr<script></script>ipt>x</scr<script></script>ipt>',
+    '<scr<b>ipt>x',
+    '<<script x',
+    '<style>a</style ><script>x</script >',
+  ])('leaves no script tag in %j', (html) => {
+    expect(htmlToText(html)).not.toMatch(/<\s*\/?\s*script/i);
+  });
 });
