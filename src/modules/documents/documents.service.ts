@@ -24,13 +24,16 @@ import {
   READ_JOB_OPTIONS,
   READABLE_TYPES,
   type ReadableType,
+  type Outcome,
 } from './documents.constants';
 import type {
   DecideVerificationDto,
   ListVerificationsQueryDto,
   SubmitVerificationDto,
 } from './documents.dto';
+import type { VerificationDto, VerificationStatusDto } from './documents.responses';
 import { normaliseLabel } from './reader/document-reader';
+import type { Reason } from './verification-rules';
 
 const OWNER = {
   select: {
@@ -56,6 +59,10 @@ export const WITH_DOCUMENT = {
 export type VerificationRow = Prisma.DocumentVerificationGetPayload<{
   include: typeof WITH_DOCUMENT;
 }>;
+
+/** The outcome that stands: the admin's decision when there is one. */
+const standing = (row: { decision: string | null; result: string | null }) =>
+  (row.decision ?? row.result) as Outcome | null;
 
 /** An uploaded file, wherever it was uploaded, and the person it belongs to. */
 export interface DocumentRef {
@@ -213,13 +220,13 @@ export class DocumentsService extends PrismaRepository {
     };
   }
 
-  async status(fileId: string, user: AuthenticatedUser) {
+  async status(fileId: string, user: AuthenticatedUser): Promise<VerificationStatusDto> {
     const { ref, row } = await this.open(fileId, user);
     return {
       file_id: ref.id,
       task_id: row?.taskId ?? null,
       status: row?.status ?? 'NOT_STARTED',
-      verification_status: row ? (row.decision ?? row.result) : null,
+      verification_status: row ? standing(row) : null,
       error: row?.error ?? null,
       updated_at: row?.updatedAt.toISOString() ?? null,
     };
@@ -240,8 +247,8 @@ export class DocumentsService extends PrismaRepository {
       result: finished
         ? {
             file_id: ref.id,
-            verification_status: row.decision ?? row.result,
-            automatic_status: row.result,
+            verification_status: standing(row),
+            automatic_status: row.result as Outcome | null,
           }
         : null,
       error: row.error,
@@ -419,7 +426,7 @@ export class DocumentsService extends PrismaRepository {
     };
   }
 
-  private summary(row: VerificationRow) {
+  private summary(row: VerificationRow): VerificationDto {
     const ref = refOf(row);
     return {
       file_id: ref?.id ?? null,
@@ -430,15 +437,14 @@ export class DocumentsService extends PrismaRepository {
       document_type: row.expectedType,
       detected_type: row.detectedType,
       status: row.status,
-      /** The outcome that stands: the admin's decision when there is one. */
-      verification_status: row.decision ?? row.result,
-      automatic_status: row.result,
-      reasons: Array.isArray(row.reasons) ? row.reasons : [],
+      verification_status: standing(row),
+      automatic_status: row.result as Outcome | null,
+      reasons: (Array.isArray(row.reasons) ? row.reasons : []) as unknown as Reason[],
       confidence: row.confidence,
       signature_detected: row.signatureDetected,
       decision: row.decision
         ? {
-            status: row.decision,
+            status: row.decision as Outcome,
             note: row.decisionNote,
             decided_by: row.decidedById,
             decided_at: row.decidedAt?.toISOString() ?? null,
