@@ -1376,3 +1376,10 @@ Each refusal is a 409 naming the field. Sending back an unchanged value is never
 - `email_templates` and `email_messages` stay, unused here, because the old API reads and writes
   them on the same database. They go when it does.
 - A meeting once held on Teams keeps its join link and counts as having no provider.
+
+## 74. Files can be kept in a local folder
+
+- `memory` keeps each process's files to itself, so locally the worker never saw a document the
+  API received, and no link to a file opened. `STORAGE_DRIVER=disk` keeps them in
+  `STORAGE_DIRECTORY` (`.local-files`) and the API serves them on signed links that expire.
+- Staging and production still refuse anything but `s3`. Tests keep using `memory`.

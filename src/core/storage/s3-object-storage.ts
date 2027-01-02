@@ -8,9 +8,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Logger } from '@nestjs/common';
 import type { StorageConfig } from '../../config';
 import { ObjectStorage } from './object-storage';
-
-/** Types a browser shows safely by itself; the portal previews them. Anything else downloads. */
-const SHOWN_INLINE = /^(application\/pdf|image\/(png|jpeg|gif|webp)|audio\/(mpeg|wav|ogg))$/;
+import { SHOWN_INLINE } from './shown-inline';
 
 /** S3, with credentials from the standard AWS chain (task role in production). */
 export class S3ObjectStorage extends ObjectStorage {

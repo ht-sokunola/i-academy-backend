@@ -79,7 +79,9 @@ export const emailConfig = registerAs('email', () => ({
 }));
 
 export const storageConfig = registerAs('storage', () => ({
-  driver: process.env.STORAGE_DRIVER as 's3' | 'memory',
+  driver: process.env.STORAGE_DRIVER as 's3' | 'disk' | 'memory',
+  /** Only for `disk`: where files are kept. The API and the worker must share it. */
+  directory: process.env.STORAGE_DIRECTORY as string,
   bucket: process.env.S3_BUCKET_NAME ?? '',
   region: process.env.AWS_REGION ?? '',
   /** Only for S3-compatible stores such as MinIO; leave empty for AWS. */

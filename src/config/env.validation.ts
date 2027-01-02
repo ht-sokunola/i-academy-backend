@@ -102,11 +102,13 @@ export const envValidationSchema = Joi.object({
   EMAIL_CONCURRENCY: Joi.number().integer().min(1).max(200).default(5),
   EMAIL_TIMEZONE: Joi.string().default('Africa/Lagos'),
 
-  // Files (avatars, documents, course material). `memory` keeps them in the process: tests only.
+  // Files (avatars, documents, course material). `disk` keeps them in a folder:
+  // local work only. `memory` keeps them in the process: tests only.
   STORAGE_DRIVER: Joi.string()
-    .valid('s3', 'memory')
+    .valid('s3', 'disk', 'memory')
     .default('s3')
     .when('NODE_ENV', { is: DEPLOYED, then: only('s3') }),
+  STORAGE_DIRECTORY: Joi.string().default('.local-files'),
   S3_BUCKET_NAME: Joi.string().when('STORAGE_DRIVER', {
     is: 's3',
     then: Joi.required(),
